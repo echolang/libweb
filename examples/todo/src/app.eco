@@ -1,0 +1,170 @@
+/**
+ * The whole app. Items live in Echo; the DOM is redrawn from them.
+ */
+
+namespace todo;
+
+public struct Item
+{
+    public string $title;
+    public bool $done = false;
+}
+
+/**
+ * The list, shared between `start` and every listener closure.
+ */
+public class List
+{
+    public array<Item> $items = array<Item>();
+    public web::HTMLElement $view;
+
+    public constructor(web::HTMLElement $view)
+    {
+        $this->view = $view;
+    }
+
+    public function add(const string& $title) : void
+    {
+        string $clean = str::trim($title);
+        if ($clean->empty()) {
+            return;
+        }
+        $this->items->push(Item($clean));
+        $this->save();
+        $this->draw();
+    }
+
+    public function toggle(usize $i) : void
+    {
+        $this->items[$i]->done = !$this->items[$i]->done;
+        $this->save();
+        $this->draw();
+    }
+
+    public function drop(usize $i) : void
+    {
+        $this->items->remove($i);
+        $this->save();
+        $this->draw();
+    }
+
+    public const function open() : int32
+    {
+        int32 $n = 0;
+        foreach ($this->items as const &$item) {
+            if (!$item->done) {
+                $n = $n + 1;
+            }
+        }
+        return $n;
+    }
+
+    /**
+     * Rebuild the `<ul>` from `items`.
+     */
+    public function draw() : void
+    {
+        $this->view->text('');
+        List $self = $this;
+        for (usize $i = 0; $i < $this->items->count(); $i++) {
+            Item $item = $this->items[$i];
+            $li = web::create('li');
+            $li->cls('done', $item->done);
+            $label = web::create('span');
+            $label->text($item->title);
+            $label->on(click: function(web::MouseEvent $e) : void {
+                $self->toggle($i);
+            });
+            $remove = web::create('button');
+            $remove->text('×');
+            $remove->setAttribute('aria-label', "remove {$item->title}");
+            $remove->on(click: function(web::MouseEvent $e) : void {
+                $self->drop($i);
+            });
+            $li->append($label);
+            $li->append($remove);
+            $this->view->append($li);
+        }
+        web::Element $count = guard web::query('#left') else {
+            return;
+        };
+        $count->text("{$this->open()} open");
+    }
+
+    /**
+     * One line per item, `1|title` for done ones.
+     */
+    public const function save() : void
+    {
+        $out = '';
+        foreach ($this->items as const &$item) {
+            if ($item->done) {
+                $out->append('1|');
+            } else {
+                $out->append('0|');
+            }
+            $out->append($item->title);
+            $out->append("\n");
+        }
+        web::Storage $store = guard web::window()->localStorage() else {
+            // a browser that blocks storage still gets a working list
+            return;
+        };
+        js::report($store->setItem('todo', $out));
+    }
+
+    public function load() : void
+    {
+        web::Storage $store = guard web::window()->localStorage() else {
+            return;
+        };
+        string $saved = $store->getItem('todo') ?? '';
+        foreach (str::split($saved, "\n")->owned() as const &$line) {
+            if ($line->size() < 2) {
+                continue;
+            }
+            $this->items->push(Item($line->sub(2, $line->size() - 2), $line->starts('1|')));
+        }
+    }
+}
+
+public struct App
+{
+    public static List? $list = null;
+}
+
+#[web::start]
+public function start() : void
+{
+    web::Element $listEl = guard web::query('#items') else {
+        return;
+    };
+    web::Element $inputEl = guard web::query('#new') else {
+        return;
+    };
+    web::HTMLInputElement $input = guard web::HTMLInputElement::from($inputEl) else {
+        return;
+    };
+    $list = List(web::HTMLElement($listEl->raw));
+    $list->load();
+    $list->draw();
+    App::$list = $list;
+    $input->on(keydown: function(web::KeyboardEvent $e) : void {
+        if ($e->key() == 'Enter') {
+            $list->add($input->value());
+            $input->value('');
+        }
+    });
+}
+
+/**
+ * How many items are still open, for the page's own script.
+ */
+#[web::export]
+public function remaining() : int32
+{
+    List $list = guard App::$list else {
+        return 0;
+    };
+    return $list->open();
+}

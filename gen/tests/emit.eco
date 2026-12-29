@@ -1,0 +1,57 @@
+/**
+ * Bind `A` and `B : A` with `$fallible` and answer the emitter.
+ */
+internal function bind(const array<string>& $fallible) : webidl::Emitter
+{
+    $reg = webidl::Registry();
+    $p = webidl::Parser('interface A { constructor(DOMString s); attribute DOMString x; undefined go(); }; interface B : A { [HTMLConstructor] constructor(); };');
+    $reg->add($p->definitions());
+    $reg->finish();
+    array<string> $selected = ['A', 'B'];
+    $emit = webidl::Emitter($reg, $selected, map<string, string>(), $fallible);
+    $emit->run();
+    return $emit;
+}
+
+test getter_setter_and_constructor_are_listed_apart
+{
+    array<string> $setter = ['A.x='];
+    string $a = bind($setter)->files['src/web/api/A.eco'];
+    assert($a->contains('function x() : string'));
+    assert($a->contains('function x(const string& $value) : status<js::Error>'));
+    assert($a->contains('function create(const string& $s) : A'));
+
+    array<string> $getter = ['A.x'];
+    $a = bind($getter)->files['src/web/api/A.eco'];
+    assert($a->contains('function x() : result<string, js::Error>'));
+    assert($a->contains('function x(const string& $value) : void'));
+
+    array<string> $made = ['A.new'];
+    $a = bind($made)->files['src/web/api/A.eco'];
+    assert($a->contains('function create(const string& $s) : result<A, js::Error>'));
+}
+
+test a_fallible_entry_that_matches_nothing_is_a_problem
+{
+    array<string> $good = ['A.x=', 'A.new', 'A.go'];
+    usize $before = bind($good)->skipped->count();
+    // `go` has no setter, `B` no constructor that can be called
+    array<string> $bad = ['A.go=', 'B.new', 'A.typo'];
+    assert(bind($bad)->skipped->count() == $before + 3);
+}
+
+test a_descendant_converts_up_and_never_down
+{
+    $none = array<string>();
+    $emit = bind($none);
+    assert($emit->files['src/web/api/A.eco']->contains('upcast(B $v) : A'));
+    assert(!$emit->files['src/web/api/B.eco']->contains('upcast'));
+}
+
+test an_html_constructor_is_not_bound
+{
+    $none = array<string>();
+    $emit = bind($none);
+    assert(!$emit->files['src/web/api/B.eco']->contains('create'));
+    assert(!$emit->files['runtime/web-glue.js']->contains('web_B_new'));
+}

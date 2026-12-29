@@ -1,0 +1,31 @@
+/*
+ * libweb - Echo in the browser.
+ *
+ * A JS object heap whose slots Echo allocates, strings and callbacks across
+ * the wasm boundary, and a DOM layer on top. Built with `--target-os wasi`
+ * the host functions are wasm imports a page fills from `runtime/runtime.js`.
+ * On every other OS they are a fake host in Echo, so `echoc test` runs the
+ * heap, the callback table and the DOM wrappers natively. A consumer adds it
+ * with epm and nothing else.
+ */
+
+#[module: "libweb"]
+#[version: "0.1.0"] // x-release-please-version
+#[epm::echoc: ">=0.19.0"]
+#[epm::license: "MIT"]
+#[epm::description: "Browser bindings for Echo: DOM, events and typed JS interop"]
+
+#[sources: "src/js/*.eco"]
+#[sources: "src/web/*.eco"]
+#[sources: "src/web/api/*.eco"]
+#[sources: "src/ui/*.eco"]
+
+#[if: os == wasi]
+#[sources: "src/host/wasm*.eco"]
+#[else]
+#[sources: "src/host/fake*.eco"]
+#[end]
+
+#[target: test] {
+    #[sources: "tests/*.eco"]
+}

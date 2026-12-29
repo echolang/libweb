@@ -1,0 +1,552 @@
+/**
+ * `js::Value`, one JS value held in a heap slot.
+ *
+ * It is a struct with a copy constructor and a destructor, the same shape as
+ * `erased`: a copy bumps the count in `Heap`, the last copy to die tells JS
+ * to let go. Nothing about a copy crosses the boundary.
+ *
+ * This is the dynamic surface, the `js-sys` of it. Property reads, method
+ * calls, `new`. The typed DOM wrappers in `web` sit on top and are what an
+ * app should reach for first.
+ */
+
+namespace js;
+
+/**
+ * What `typeof` would say, with `null` split out the way everyone wishes it
+ * had been.
+ */
+public enum Kind : int32
+{
+    case undefined = 0;
+    case nil = 1;
+    case boolean = 2;
+    case number = 3;
+    case text = 4;
+    case object = 5;
+    case callable = 6;
+    case symbol = 7;
+    case bigint = 8;
+}
+
+/**
+ * Anything that is one JS value in a heap slot: `js::Value` itself and every
+ * generated `web` wrapper. Generated methods take `<T : Handle>` where the
+ * IDL says `any` or a nullable interface, so any of them can be passed.
+ */
+public interface Handle
+{
+    const function jsHandle() : uint32;
+}
+
+public struct Value : Handle
+{
+    private uint32 $handle;
+
+    /**
+     * Take over a slot that already carries one count, the one `reserve`
+     * answered, once an import has filled it. For generated bindings; a
+     * wrong id here frees somebody else's object.
+     */
+    public constructor(adopt: uint32 $id)
+    {
+        $this->handle = $id;
+    }
+
+    /**
+     * Another owner of slot `$id`, which somebody else already holds.
+     */
+    internal constructor(retain: uint32 $id)
+    {
+        $this->handle = $id;
+        Heap::retain($id);
+    }
+
+    /**
+     * A JS string with the same text.
+     */
+    public constructor(const string& $text)
+    {
+        uint32 $id = Heap::alloc();
+        hostString($id, $text->data(), $text->size());
+        $this->handle = $id;
+    }
+
+    /**
+     * A JS number.
+     */
+    public constructor(float64 $number)
+    {
+        uint32 $id = Heap::alloc();
+        hostNumber($id, $number);
+        $this->handle = $id;
+    }
+
+    /**
+     * A JS number from an integer. Exact up to 2^53, like every JS number.
+     */
+    public constructor(int32 $number)
+    {
+        uint32 $id = Heap::alloc();
+        hostNumber($id, $number as float64);
+        $this->handle = $id;
+    }
+
+    /**
+     * `true` or `false`. Both are fixed slots, so this allocates nothing.
+     */
+    public constructor(bool $flag)
+    {
+        if ($flag) {
+            $this->handle = 2;
+        } else {
+            $this->handle = 3;
+        }
+    }
+
+    public constructor(const Value& $other)
+    {
+        $this->handle = $other->handle;
+        Heap::retain($this->handle);
+    }
+
+    destructor()
+    {
+        Heap::release($this->handle);
+    }
+
+    #[implicit]
+    public static function from(string $text) : Value
+    {
+        return Value($text);
+    }
+
+    #[implicit]
+    public static function from(float64 $number) : Value
+    {
+        return Value($number);
+    }
+
+    #[implicit]
+    public static function from(int32 $number) : Value
+    {
+        return Value($number);
+    }
+
+    #[implicit]
+    public static function from(bool $flag) : Value
+    {
+        return Value($flag);
+    }
+
+    /**
+     * A fresh slot with one count and nothing in it yet, for an import to
+     * fill. Pair it with `Value(adopt:)`.
+     */
+    public static function reserve() : uint32
+    {
+        return Heap::alloc();
+    }
+
+    public static function undefined() : Value
+    {
+        return Value(adopt: 0);
+    }
+
+    public static function nil() : Value
+    {
+        return Value(adopt: 1);
+    }
+
+    /**
+     * `globalThis`, which in a page is `window`.
+     */
+    public static function global() : Value
+    {
+        return Value(adopt: 4);
+    }
+
+    /**
+     * `globalThis.document`, `undefined` outside of a page.
+     */
+    public static function document() : Value
+    {
+        return Value(adopt: 5);
+    }
+
+    /**
+     * A fresh `{}`.
+     */
+    public static function object() : Value
+    {
+        uint32 $id = Heap::alloc();
+        hostObject($id);
+        return Value(adopt: $id);
+    }
+
+    /**
+     * A fresh `[]`.
+     */
+    public static function list() : Value
+    {
+        uint32 $id = Heap::alloc();
+        hostArray($id);
+        return Value(adopt: $id);
+    }
+
+    /**
+     * The raw slot id. Only generated bindings and other host code need it,
+     * and they must not outlive the value they read it from.
+     */
+    public const function slot() : uint32
+    {
+        return $this->handle;
+    }
+
+    public const function jsHandle() : uint32
+    {
+        return $this->handle;
+    }
+
+    public const function kind() : Kind
+    {
+        return Kind::from(hostKind($this->handle)) ?? .undefined;
+    }
+
+    /**
+     * `null` or `undefined`.
+     */
+    public const function nullish() : bool
+    {
+        return $this->handle == 0 || $this->handle == 1 || hostKind($this->handle) <= 1;
+    }
+
+    /**
+     * `$this[$key]`. Reading from `undefined` or `null`, or a getter that
+     * throws, is an exception with no result to go into: see `js::attempt`.
+     */
+    public const function get(const string& $key) : Value
+    {
+        uint32 $out = Heap::alloc();
+        hostGet($out, $this->handle, $key->data(), $key->size());
+        return Value(adopt: $out);
+    }
+
+    /**
+     * `$this[$index]`. Throws like `get`.
+     */
+    public const function at(uint32 $index) : Value
+    {
+        uint32 $out = Heap::alloc();
+        hostGetIndex($out, $this->handle, $index);
+        return Value(adopt: $out);
+    }
+
+    /**
+     * `$this[$key] = $value`. Fails on `undefined`, `null`, a frozen object
+     * or a setter that throws.
+     */
+    public const function set(const string& $key, const Value& $value) : status<Error>
+    {
+        hostSet($this->handle, $key->data(), $key->size(), $value->handle);
+        Error $e = guard thrown() else {
+            return .ok;
+        };
+        return .error($e);
+    }
+
+    /**
+     * `$this[$index] = $value`.
+     */
+    public const function set(at: uint32 $index, const Value& $value) : status<Error>
+    {
+        hostSetIndex($this->handle, $index, $value->handle);
+        Error $e = guard thrown() else {
+            return .ok;
+        };
+        return .error($e);
+    }
+
+    /**
+     * `$this[$method](...$args)`. A JS exception comes back as the error.
+     */
+    public const function call(const string& $method, const array<Value>& $args) : result<Value, Error>
+    {
+        array<uint32> $ids = Value::slots($args);
+        uint32 $out = Heap::alloc();
+        int32 $threw = hostCall(
+            $out,
+            $this->handle,
+            $method->data(),
+            $method->size(),
+            $ids->data(),
+            $ids->count() as uint32
+        );
+        return Value::settle($out, $threw);
+    }
+
+    public const function call(const string& $method) : result<Value, Error>
+    {
+        $args = array<Value>();
+        return $this->call($method, $args);
+    }
+
+    public const function call(const string& $method, const Value& $a) : result<Value, Error>
+    {
+        array<Value> $args = [$a];
+        return $this->call($method, $args);
+    }
+
+    public const function call(const string& $method, const Value& $a, const Value& $b) : result<Value, Error>
+    {
+        array<Value> $args = [$a, $b];
+        return $this->call($method, $args);
+    }
+
+    public const function call(
+        const string& $method,
+        const Value& $a,
+        const Value& $b,
+        const Value& $c
+    ) : result<Value, Error>
+    {
+        array<Value> $args = [$a, $b, $c];
+        return $this->call($method, $args);
+    }
+
+    /**
+     * Call `$this` as a function with `this` bound to `undefined`.
+     */
+    public const function invoke(const array<Value>& $args) : result<Value, Error>
+    {
+        array<uint32> $ids = Value::slots($args);
+        uint32 $out = Heap::alloc();
+        int32 $threw = hostApply($out, $this->handle, 0, $ids->data(), $ids->count() as uint32);
+        return Value::settle($out, $threw);
+    }
+
+    /**
+     * `new $this(...$args)`.
+     */
+    public const function construct(const array<Value>& $args) : result<Value, Error>
+    {
+        array<uint32> $ids = Value::slots($args);
+        uint32 $out = Heap::alloc();
+        int32 $threw = hostConstruct($out, $this->handle, $ids->data(), $ids->count() as uint32);
+        return Value::settle($out, $threw);
+    }
+
+    /**
+     * The number, when this is one.
+     */
+    public const function asNumber() : float64?
+    {
+        if ($this->kind() != Kind::number) {
+            return null;
+        }
+        return hostToNumber($this->handle);
+    }
+
+    /**
+     * The text, when this is a string. `text()` stringifies anything.
+     */
+    public const function asStr() : string?
+    {
+        if ($this->kind() != Kind::text) {
+            return null;
+        }
+        return $this->text();
+    }
+
+    /**
+     * The flag, when this is a boolean. `truthy()` reads anything.
+     */
+    public const function asBool() : bool?
+    {
+        if ($this->handle == 2) {
+            return true;
+        }
+        if ($this->handle == 3) {
+            return false;
+        }
+        if ($this->kind() != Kind::boolean) {
+            return null;
+        }
+        return hostTruthy($this->handle) != 0;
+    }
+
+    /**
+     * What `if (value)` would decide in JS.
+     */
+    public const function truthy() : bool
+    {
+        return hostTruthy($this->handle) != 0;
+    }
+
+    /**
+     * `String(value)`. An object that refuses to become a string reads as
+     * `[object Object]`.
+     */
+    public const function text() : string
+    {
+        usize $len = 0;
+        ptr<uint8> $bytes = hostToString($this->handle, &$len);
+        return Text::take($bytes:$, $len);
+    }
+
+    /**
+     * A copy of the bytes, when this is an `ArrayBuffer` or a typed array.
+     */
+    public const function bytes() : array<uint8>?
+    {
+        int32 $n = hostByteLength($this->handle);
+        if ($n < 0) {
+            return null;
+        }
+        array<uint8> $out = arr::room<uint8>($n as usize);
+        // JS copies less when the buffer was detached meanwhile
+        mem::zero($out->spare(), $n as usize);
+        $out->commit($n as usize);
+        if ($n > 0) {
+            hostCopyBytes($this->handle, $out->data(), $n as usize);
+        }
+        return $out;
+    }
+
+    /**
+     * `===`.
+     */
+    public const function equals(const Value& $other) : bool
+    {
+        return hostEquals($this->handle, $other->handle) != 0;
+    }
+
+    /**
+     * `value instanceof ctor`.
+     */
+    public const function instanceOf(const Value& $ctor) : bool
+    {
+        return hostInstanceOf($this->handle, $ctor->handle) != 0;
+    }
+
+    private static function slots(const array<Value>& $args) : array<uint32>
+    {
+        array<uint32> $ids = arr::room<uint32>($args->count());
+        for (usize $i = 0; $i < $args->count(); $i++) {
+            $ids[] = $args[$i]->slot();
+        }
+        return $ids;
+    }
+
+    private static function settle(uint32 $out, int32 $threw) : result<Value, Error>
+    {
+        $value = Value(adopt: $out);
+        if ($threw != 0) {
+            return .error(Error($value));
+        }
+        return .ok($value);
+    }
+}
+
+/**
+ * A JS exception, as the value that was thrown.
+ */
+public struct Error
+{
+    public Value $thrown;
+
+    /**
+     * `thrown.message` when there is one, otherwise `String(thrown)`.
+     */
+    public const function message() : string
+    {
+        // JS reads it, anything can be thrown and this must not throw again
+        usize $len = 0;
+        ptr<uint8> $bytes = hostMessage($this->thrown->slot(), &$len);
+        return Text::take($bytes:$, $len);
+    }
+
+    /**
+     * Print it on the browser console, stack and all.
+     */
+    public const function report() : void
+    {
+        hostReport($this->thrown->slot());
+    }
+}
+
+/**
+ * Print the exception of a call that failed on the browser console, and carry
+ * on. Nothing when it worked.
+ */
+public function report(status<Error> $done) : void
+{
+    if ($done->failed()) {
+        $done->failure()->report();
+    }
+}
+
+public function report<T>(result<T, Error> $done) : void
+{
+    if ($done->failed()) {
+        $done->failure()->report();
+    }
+}
+
+/**
+ * Hand over an exception that no result can carry, for a call whose signature
+ * has no room for one. It goes to the open `js::attempt`; without one the
+ * instance ends with it.
+ */
+public function unhandled(const Error& $error) : void
+{
+    hostUnhandled($error->thrown->slot());
+}
+
+/**
+ * `globalThis[$name]`, so `js::global('console')`.
+ */
+public function global(const string& $name) : Value
+{
+    return Value::global()->get($name);
+}
+
+internal struct Failed
+{
+    internal static bool $now = false;
+}
+
+/**
+ * The exception of the fallible import that ran just before, or null when it
+ * succeeded. For generated bindings, which ask right after the call.
+ */
+public function thrown() : Error?
+{
+    if (!Failed::$now) {
+        return null;
+    }
+    Failed::$now = false;
+    uint32 $out = Heap::alloc();
+    hostThrown($out);
+    return Error(Value(adopt: $out));
+}
+
+/**
+ * Run `$fn` and answer the first exception inside it that no result carried.
+ *
+ * Calls that commonly throw return a `result` already. When any other one
+ * throws, the instance panics, because there is no true value to go on with.
+ * In here it answers its zero value instead (`undefined`, 0, an empty text)
+ * and `$fn` runs on, so do not build on what it got.
+ */
+public function attempt(function<void()> $fn) : status<Error>
+{
+    hostAttempt();
+    $fn();
+    uint32 $out = Heap::alloc();
+    $error = Value(adopt: $out);
+    if (hostAttempted($out) == 0) {
+        return .ok;
+    }
+    return .error(Error($error));
+}

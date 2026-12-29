@@ -1,0 +1,33 @@
+/**
+ * Strings coming back from a generated import: JS wrote UTF-8 into bytes it
+ * got from `__js_alloc` and answered the pointer, or null for a JS `null`.
+ */
+
+namespace js;
+
+public struct Text
+{
+    /**
+     * Copy the bytes into a string and free them. Null reads as empty.
+     */
+    public static function take(ptr<uint8> $bytes, usize $len) : string
+    {
+        if ($bytes:$ == null) {
+            return '';
+        }
+        string $out = str::from($bytes:$ as ptr<const uint8>, $len);
+        mem::free($bytes:$);
+        return $out;
+    }
+
+    /**
+     * As `take`, keeping null as null.
+     */
+    public static function maybe(ptr<uint8> $bytes, usize $len) : string?
+    {
+        if ($bytes:$ == null) {
+            return null;
+        }
+        return Text::take($bytes:$, $len);
+    }
+}

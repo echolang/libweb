@@ -1,0 +1,83 @@
+/**
+ * Small readers over libjson for the decls JSON, where a missing key and a
+ * `null` mean the same thing: not there.
+ */
+
+namespace ecoweb;
+
+public struct Json
+{
+    public static function field(const json::Value& $v, const string& $key) : json::Value
+    {
+        return $v->get($key) ?? json::nil();
+    }
+
+    public static function text(const json::Value& $v, const string& $key) : string
+    {
+        json::Value $f = guard $v->get($key) else {
+            return '';
+        };
+        return $f->asStr() ?? '';
+    }
+
+    public static function int(const json::Value& $v, const string& $key) : int64
+    {
+        json::Value $f = guard $v->get($key) else {
+            return 0;
+        };
+        return $f->asInt() ?? 0;
+    }
+
+    public static function flag(const json::Value& $v, const string& $key) : bool
+    {
+        json::Value $f = guard $v->get($key) else {
+            return false;
+        };
+        return $f->asBool() ?? false;
+    }
+
+    public static function items(const json::Value& $v, const string& $key) : array<json::Value>
+    {
+        json::Value $f = guard $v->get($key) else {
+            return array<json::Value>();
+        };
+        return $f->asArray() ?? array<json::Value>();
+    }
+
+    /**
+     * The value of `$v`'s tool attribute `#[<space>::<name>]`, nil when it is
+     * written without one. Null when `$v` does not carry it.
+     */
+    public static function attribute(const json::Value& $v, const string& $space, const string& $name) : json::Value?
+    {
+        foreach (Json::items($v, 'tools') as const &$t) {
+            if (Json::text($t, 'namespace') == $space && Json::text($t, 'name') == $name) {
+                return Json::field($t, 'value');
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether `$v` carries `#[web::<name>]`.
+     */
+    public static function has(const json::Value& $v, const string& $name) : bool
+    {
+        return Json::attribute($v, 'web', $name) != null;
+    }
+
+    /**
+     * The string value of `#[web::<name>: "..."]`, if written.
+     */
+    public static function tool(const json::Value& $v, const string& $name) : string?
+    {
+        json::Value $value = guard Json::attribute($v, 'web', $name) else {
+            return null;
+        };
+        string $text = Json::text($value, 'text');
+        if ($text->empty()) {
+            return null;
+        }
+        return $text;
+    }
+}

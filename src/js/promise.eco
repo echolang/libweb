@@ -1,0 +1,113 @@
+/**
+ * A JS promise, with Echo closures for what happens next.
+ *
+ * There is no `await` (that needs JSPI); a continuation is a closure. JS
+ * always gets both branches, whichever one was asked for, because only then
+ * does Echo hear that the promise settled and can free the closures of both.
+ * A promise that never settles leaves them to the finalizer.
+ */
+
+namespace js;
+
+/**
+ * The callbacks one `then` registered. Holds tickets and not the functions,
+ * which would keep an abandoned promise's closures alive for good.
+ */
+internal class Settling
+{
+    internal array<Ticket> $tickets = array<Ticket>();
+
+    internal function release() : void
+    {
+        foreach ($this->tickets as const &$t) {
+            $t->release();
+        }
+    }
+}
+
+public struct Promise : Handle
+{
+    public Value $raw;
+
+    public const function jsHandle() : uint32
+    {
+        return $this->raw->jsHandle();
+    }
+
+    /**
+     * Run `$ok` with the value once the promise fulfils. A rejection passes
+     * through to the promise this answers.
+     */
+    public const function then(function<void(Value)> $ok) : Promise
+    {
+        return $this->settle(function(Value $v) : Value {
+            $ok($v);
+            return .undefined();
+        }, function(Value $reason) : Value {
+            return js::global('Promise')->call('reject', $reason)->or(Value::undefined());
+        });
+    }
+
+    /**
+     * `$ok` on fulfilment, `$fail` with the reason on rejection.
+     */
+    public const function then(function<void(Value)> $ok, fail: function<void(Error)> $fail) : Promise
+    {
+        return $this->settle(function(Value $v) : Value {
+            $ok($v);
+            return .undefined();
+        }, function(Value $reason) : Value {
+            $fail(Error($reason));
+            return .undefined();
+        });
+    }
+
+    /**
+     * `$fail` with the reason, if the promise rejects. A value passes through
+     * to the promise this answers.
+     */
+    public const function fail(function<void(Error)> $fail) : Promise
+    {
+        return $this->settle(function(Value $v) : Value {
+            return $v;
+        }, function(Value $reason) : Value {
+            $fail(Error($reason));
+            return .undefined();
+        });
+    }
+
+    /**
+     * Whether this is a thenable at all.
+     */
+    public const function real() : bool
+    {
+        return !$this->raw->nullish() && $this->raw->get('then')->kind() == Kind::callable;
+    }
+
+    /**
+     * Register both branches; the first to run frees the two of them.
+     */
+    private const function settle(function<Value(Value)> $ok, function<Value(Value)> $fail) : Promise
+    {
+        $both = Settling();
+        $onOk = Promise::branch($both, $ok);
+        $onFail = Promise::branch($both, $fail);
+        $both->tickets->push($onOk->ticket);
+        $both->tickets->push($onFail->ticket);
+        Value $next = guard $this->raw->call('then', $onOk->raw, $onFail->raw) else ($e) {
+            $both->release();
+            js::unhandled($e);
+            return Promise(Value::undefined());
+        };
+        return Promise($next);
+    }
+
+    private static function branch(Settling $both, function<Value(Value)> $fn) : Callback
+    {
+        return Callback(function(Args $args) : Value {
+            Value $settled = $args->at(0);
+            $both->release();
+            return $fn($settled);
+        });
+    }
+}

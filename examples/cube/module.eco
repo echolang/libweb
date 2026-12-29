@@ -1,0 +1,13 @@
+/*
+ * A spinning cube: WebGL2 through the generated bindings, vertex data handed
+ * to the GPU as zero-copy views of Echo arrays, and the matrix math in Echo.
+ */
+
+#[module: "cube"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "cube" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

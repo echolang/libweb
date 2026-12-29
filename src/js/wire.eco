@@ -1,0 +1,251 @@
+/**
+ * The wire: one reusable byte buffer for everything that is not a scalar.
+ *
+ * A generated export reads its arguments off the wire with the typed reads
+ * here, calls the real function, then writes the result back onto the same
+ * buffer with `put`. JS encodes and decodes the other end in `runtime.js`.
+ * Both sides are generated from the same `echoc -p decls`, so the layout is
+ * agreed by construction: little endian, strings and arrays as a `uint32`
+ * count then the items, optionals and results as a one byte tag, enums as
+ * the case index, JS values as a slot id.
+ *
+ * A `js::Value` written out stays pinned here until the next call, so JS can
+ * still read its slot after the export returned.
+ */
+
+namespace js;
+
+public struct Wire
+{
+    internal static array<uint8> $bytes = array<uint8>();
+    internal static array<Value> $pinned = array<Value>();
+    internal static usize $len = 0;
+    internal static usize $pos = 0;
+
+    /**
+     * Make room for `$size` bytes and answer where they start. JS calls this
+     * through `__js_wire` before it writes arguments in, and with 0 to find
+     * the buffer again before it reads a result out.
+     */
+    public static function reserve(usize $size) : ptr<uint8>
+    {
+        usize $have = Wire::$bytes->count();
+        usize $want = $size;
+        // never empty, so there is always a buffer to point at
+        if ($want == 0) {
+            $want = 1;
+        }
+        if ($have < $want) {
+            // at least double, or every slightly longer call moves the buffer
+            if ($want < $have * 2) {
+                $want = $have * 2;
+            }
+            usize $more = $want - $have;
+            Wire::$bytes->reserve($want);
+            mem::zero(Wire::$bytes->spare(), $more);
+            Wire::$bytes->commit($more);
+        }
+        return Wire::$bytes->data();
+    }
+
+    /**
+     * Start reading `$size` bytes of arguments JS just wrote.
+     */
+    public static function begin(usize $size) : void
+    {
+        Wire::$len = $size;
+        Wire::$pos = 0;
+    }
+
+    /**
+     * Start writing a result. Drops the values the last result pinned.
+     */
+    public static function clear() : void
+    {
+        Wire::$len = 0;
+        Wire::$pinned->clear();
+    }
+
+    /**
+     * Bytes written since `clear`, what a generated export returns.
+     */
+    public static function length() : usize
+    {
+        return Wire::$len;
+    }
+
+    public static function u8() : uint8
+    {
+        uint8 $b = Wire::$bytes[Wire::$pos];
+        Wire::$pos = Wire::$pos + 1;
+        return $b;
+    }
+
+    public static function u16() : uint16
+    {
+        uint16 $lo = Wire::u8() as uint16;
+        uint16 $hi = Wire::u8() as uint16;
+        return $lo | ($hi << 8);
+    }
+
+    public static function u32() : uint32
+    {
+        uint32 $lo = Wire::u16() as uint32;
+        uint32 $hi = Wire::u16() as uint32;
+        return $lo | ($hi << 16);
+    }
+
+    public static function u64() : uint64
+    {
+        uint64 $lo = Wire::u32() as uint64;
+        uint64 $hi = Wire::u32() as uint64;
+        return $lo | ($hi << 32);
+    }
+
+    public static function i8() : int8
+    {
+        return mem::bit_cast<int8, uint8>(Wire::u8());
+    }
+
+    public static function i16() : int16
+    {
+        return mem::bit_cast<int16, uint16>(Wire::u16());
+    }
+
+    public static function i32() : int32
+    {
+        return mem::bit_cast<int32, uint32>(Wire::u32());
+    }
+
+    public static function i64() : int64
+    {
+        return mem::bit_cast<int64, uint64>(Wire::u64());
+    }
+
+    public static function f32() : float32
+    {
+        return mem::bit_cast<float32, uint32>(Wire::u32());
+    }
+
+    public static function f64() : float64
+    {
+        return mem::bit_cast<float64, uint64>(Wire::u64());
+    }
+
+    public static function size() : usize
+    {
+        return Wire::u32() as usize;
+    }
+
+    public static function flag() : bool
+    {
+        return Wire::u8() != 0;
+    }
+
+    public static function text() : string
+    {
+        usize $size = Wire::u32() as usize;
+        ptr<const uint8> $at = Wire::$bytes->data();
+        string $out = str::from($at:$ + Wire::$pos, $size);
+        Wire::$pos = Wire::$pos + $size;
+        return $out;
+    }
+
+    /**
+     * A JS value JS put into a slot it got from `__js_slot`. The count that
+     * slot was born with moves into the returned value.
+     */
+    public static function value() : Value
+    {
+        return Value(adopt: Wire::u32());
+    }
+
+    public static function put(uint8 $v) : void
+    {
+        if (Wire::$len >= Wire::$bytes->count()) {
+            Wire::$bytes->push($v);
+        } else {
+            Wire::$bytes[Wire::$len] = $v;
+        }
+        Wire::$len = Wire::$len + 1;
+    }
+
+    public static function put(uint16 $v) : void
+    {
+        Wire::put(($v & 255) as uint8);
+        Wire::put(($v >> 8) as uint8);
+    }
+
+    public static function put(uint32 $v) : void
+    {
+        Wire::put(($v & 65535) as uint16);
+        Wire::put(($v >> 16) as uint16);
+    }
+
+    public static function put(uint64 $v) : void
+    {
+        Wire::put(($v & 4294967295) as uint32);
+        Wire::put(($v >> 32) as uint32);
+    }
+
+    public static function put(int8 $v) : void
+    {
+        Wire::put(mem::bit_cast<uint8, int8>($v));
+    }
+
+    public static function put(int16 $v) : void
+    {
+        Wire::put(mem::bit_cast<uint16, int16>($v));
+    }
+
+    public static function put(int32 $v) : void
+    {
+        Wire::put(mem::bit_cast<uint32, int32>($v));
+    }
+
+    public static function put(int64 $v) : void
+    {
+        Wire::put(mem::bit_cast<uint64, int64>($v));
+    }
+
+    public static function put(float32 $v) : void
+    {
+        Wire::put(mem::bit_cast<uint32, float32>($v));
+    }
+
+    public static function put(float64 $v) : void
+    {
+        Wire::put(mem::bit_cast<uint64, float64>($v));
+    }
+
+    /**
+     * Sizes travel as `uint32` on every target, wasm32 is the one that runs.
+     */
+    public static function put(size: usize $v) : void
+    {
+        Wire::put($v as uint32);
+    }
+
+    public static function put(flag: bool $v) : void
+    {
+        if ($v) {
+            Wire::put(1 as uint8);
+        } else {
+            Wire::put(0 as uint8);
+        }
+    }
+
+    public static function put(const string& $v) : void
+    {
+        Wire::put($v->size() as uint32);
+        ptr<uint8> $to = Wire::reserve(Wire::$len + $v->size());
+        mem::copy($to:$ + Wire::$len, $v->data(), $v->size());
+        Wire::$len = Wire::$len + $v->size();
+    }
+
+    public static function put(const Value& $v) : void
+    {
+        Wire::$pinned->push($v);
+        Wire::put($v->slot());
+    }
+}

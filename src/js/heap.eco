@@ -1,0 +1,92 @@
+/**
+ * The slot table behind every `js::Value`. Echo owns the ids and the counts;
+ * JS only keeps an array of values indexed by them.
+ *
+ * Keeping the count on this side means copying a `Value` never crosses the
+ * boundary, and handing out the id before JS has a value for it means a call
+ * can be queued instead of made. The first `RESERVED` ids are constants both
+ * sides agree on and are never counted or freed.
+ */
+
+namespace js;
+
+/**
+ * What the table keeps. One object, because every use of a static first asks
+ * whether it is initialized: a function borrows this once and asks once.
+ */
+internal class Slots
+{
+    internal array<uint32> $counts = array<uint32>();
+    internal array<uint32> $free = array<uint32>();
+    internal uint32 $live = 0;
+
+    internal constructor()
+    {
+        for (uint32 $i = 0; $i < Heap::reserved(); $i++) {
+            $this->counts->push(0);
+        }
+    }
+}
+
+internal struct Heap
+{
+    private static Slots $slots = Slots();
+
+    /**
+     * Ids below this are fixed: undefined, null, true, false, globalThis,
+     * document, then two spare.
+     */
+    internal static function reserved() : uint32
+    {
+        return 8;
+    }
+
+    /**
+     * Slots in use, the fixed ones not counted.
+     */
+    internal static function live() : uint32
+    {
+        return Heap::$slots->live;
+    }
+
+    /**
+     * A fresh slot with a count of one. JS has nothing in it yet.
+     */
+    internal static function alloc() : uint32
+    {
+        Slots& $s = Heap::$slots;
+        $s->live = $s->live + 1;
+        if ($s->free->count() > 0) {
+            uint32 $id = $s->free->pop();
+            $s->counts[$id as usize] = 1;
+            return $id;
+        }
+        uint32 $id = $s->counts->count() as uint32;
+        $s->counts->push(1);
+        return $id;
+    }
+
+    internal static function retain(uint32 $id) : void
+    {
+        if ($id < Heap::reserved()) {
+            return;
+        }
+        uint32& $count = Heap::$slots->counts[$id as usize];
+        $count = $count + 1;
+    }
+
+    internal static function release(uint32 $id) : void
+    {
+        if ($id < Heap::reserved()) {
+            return;
+        }
+        Slots& $s = Heap::$slots;
+        uint32 $left = $s->counts[$id as usize] - 1;
+        $s->counts[$id as usize] = $left;
+        if ($left == 0) {
+            $s->live = $s->live - 1;
+            $s->free->push($id);
+            hostDrop($id);
+        }
+    }
+}

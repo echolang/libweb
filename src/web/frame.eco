@@ -1,0 +1,136 @@
+/**
+ * Time: animation frames and timers, closures in, nothing to unregister for
+ * the common case.
+ */
+
+namespace web;
+
+/**
+ * One running `requestAnimationFrame` loop. A class, because the JS callback
+ * and the loop refer to each other: the callback calls `tick`, `tick` asks
+ * for the next frame with the same callback.
+ */
+public class Frames
+{
+    private function<void(float64)> $fn;
+    // empty until `frame` has made it, and again after `stop`
+    internal js::Callback? $callback = null;
+    private float64 $last = -1.0;
+    private bool $running = true;
+
+    internal constructor(function<void(float64)> $fn)
+    {
+        $this->fn = $fn;
+    }
+
+    internal function tick(float64 $now) : void
+    {
+        if (!$this->running) {
+            return;
+        }
+        float64 $dt = 0.0;
+        if ($this->last >= 0.0) {
+            $dt = ($now - $this->last) / 1000.0;
+        }
+        $this->last = $now;
+        function<void(float64)> $fn = $this->fn;
+        $fn($dt);
+        // `$fn` may have stopped the loop
+        $this->ask();
+    }
+
+    /**
+     * Ask the browser for the next frame, while the loop runs.
+     */
+    internal function ask() : void
+    {
+        js::Callback $next = guard $this->callback else {
+            return;
+        };
+        web::window()->requestAnimationFrame($next->raw);
+    }
+
+    /**
+     * No more frames, and everything the loop captured is released.
+     */
+    public function stop() : void
+    {
+        $this->running = false;
+        js::Callback? $callback = $this->callback;
+        $this->callback = null;
+        // the browser may still have a frame coming; it finds nothing to run
+        $callback?->release();
+        $this->fn = function(float64 $dt) : void {};
+    }
+}
+
+/**
+ * Call `$fn` once per display frame with the seconds since the last one
+ * (0 on the first). Keep the returned `Frames` to `stop()` it.
+ */
+public function frame(function<void(float64)> $fn) : Frames
+{
+    $loop = Frames($fn);
+    $loop->callback = js::handler(function(js::Value $now) : void {
+        $loop->tick($now->asNumber() ?? 0.0);
+    });
+    $loop->ask();
+    return $loop;
+}
+
+/**
+ * A pending `timeout` or a running `interval`. Dropping it changes nothing,
+ * `stop()` ends it.
+ */
+public struct Timer
+{
+    private js::Value $id;
+    private js::Callback $callback;
+
+    internal constructor(const js::Value& $id, const js::Callback& $callback)
+    {
+        $this->id = $id;
+        $this->callback = $callback;
+    }
+
+    /**
+     * Never call the closure again, and let go of everything it captured.
+     * Nothing when it already ran or was stopped.
+     */
+    public const function stop() : void
+    {
+        // one id space for both kinds of timer
+        js::Value::global()->call('clearTimeout', $this->id);
+        $this->callback->release();
+    }
+}
+
+private function schedule(const string& $how, float64 $ms, function<void()> $fn, bool $once) : Timer
+{
+    $callback = js::Callback(function(js::Args $args) : js::Value {
+        $fn();
+        return .undefined();
+    }, $once);
+    js::Value $id = guard js::Value::global()->call($how, $callback->raw, $ms) else ($e) {
+        $callback->release();
+        js::unhandled($e);
+        return Timer(js::Value::undefined(), $callback);
+    };
+    return Timer($id, $callback);
+}
+
+/**
+ * Call `$fn` once, `$ms` milliseconds from now.
+ */
+public function timeout(float64 $ms, function<void()> $fn) : Timer
+{
+    return schedule('setTimeout', $ms, $fn, true);
+}
+
+/**
+ * Call `$fn` every `$ms` milliseconds until the `Timer` is stopped.
+ */
+public function interval(float64 $ms, function<void()> $fn) : Timer
+{
+    return schedule('setInterval', $ms, $fn, false);
+}

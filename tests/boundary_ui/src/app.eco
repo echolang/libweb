@@ -1,0 +1,285 @@
+/**
+ * One page per thing a view can be, driven from `run.mjs`.
+ */
+
+namespace pages;
+
+public struct Item
+{
+    public string $key;
+    public string $label;
+    public bool $open = false;
+}
+
+operator (const Item& $a) == (const Item& $b) : bool
+{
+    return $a->key == $b->key && $a->label == $b->label && $a->open == $b->open;
+}
+
+public class State
+{
+    public ui::Signal<array<Item>> $items = ui::signal<array<Item>>(array<Item>());
+    public ui::Signal<bool> $on = ui::signal<bool>(true);
+    public ui::Signal<int32> $n = ui::signal<int32>(0);
+    public ui::Signal<string> $draft = ui::signal<string>('');
+    public int32 $clicks = 0;
+    public int32 $wrote = 0;
+}
+
+public struct Page
+{
+    public static State? $state = null;
+    public static ui::Root? $root = null;
+}
+
+private function open(function<ui::View(State)> $page) : bool
+{
+    $s = State();
+    Page::$state = $s;
+    Page::$root = ui::mount('#app', function() : ui::View {
+        return $page($s);
+    });
+    return Page::$root != null;
+}
+
+#[web::export]
+public function close() : void
+{
+    ui::Root $root = guard Page::$root;
+    $root->dispose();
+    Page::$root = null;
+    Page::$state = null;
+}
+
+private function state() : State
+{
+    State $s = guard Page::$state;
+    return $s;
+}
+
+#[web::export]
+public function turn(bool $on) : void
+{
+    state()->on->set($on);
+}
+
+#[web::export]
+public function count(int32 $n) : void
+{
+    state()->n->set($n);
+}
+
+#[web::export]
+public function clicks() : int32
+{
+    return state()->clicks;
+}
+
+#[web::export]
+public function wrote() : int32
+{
+    return state()->wrote;
+}
+
+/**
+ * One item per word: its first letter is the key, `+` at the end opens it.
+ */
+#[web::export]
+public function show(array<string> $words) : void
+{
+    array<Item> $next = arr::room<Item>($words->count());
+    foreach ($words as const &$w) {
+        $next->push(Item($w->sub(0, 1), $w->clone(), $w->ends('+')));
+    }
+    state()->items->set($next);
+}
+
+private function key(Item $i) : string
+{
+    return $i->key;
+}
+
+/**
+ * `when` with an `else` at the root of the page. The first branch has an
+ * input bound to a signal and a button, so it holds listeners.
+ */
+#[web::export]
+public function switching() : bool
+{
+    return open(function(State $s) : ui::View {
+        return ui::when(function() : bool { return $s->on->get(); }, function() : ui::View {
+            return ui::el('form')
+                ->child(ui::el('input')->bind(value: $s->draft))
+                ->child(ui::el('button')->text(function() : string { return "{$s->n->get()}"; })
+                    ->on(click: function(web::MouseEvent $e) : void {
+                        $s->clicks = $s->clicks + 1;
+                    }));
+        }, else: function() : ui::View {
+            return ui::text(function() : string { return "off {$s->n->get()}"; });
+        });
+    });
+}
+
+/**
+ * Rows between other children, each of two nodes and a branch that comes and
+ * goes: ranges in a range in an element.
+ */
+#[web::export]
+public function nested() : bool
+{
+    return open(function(State $s) : ui::View {
+        return ui::el('dl')
+            ->child(ui::el('h1'))
+            ->child(ui::each<Item>($s->items, function(Item $i) : string { return key($i); }, function(ui::Signal<Item> $i) : ui::View {
+                return ui::fragment([
+                    ui::el('dt')->text(function() : string {
+                        $s->wrote = $s->wrote + 1;
+                        return $i->get()->label;
+                    }),
+                    ui::when(function() : bool { return $i->get()->open; }, function() : ui::View {
+                        return ui::el('dd')->text(function() : string { return $i->get()->key; });
+                    })
+                ]);
+            }))
+            ->child(ui::el('hr'));
+    });
+}
+
+/**
+ * A list at the root, inside of a branch, inside of a branch.
+ */
+#[web::export]
+public function deep() : bool
+{
+    return open(function(State $s) : ui::View {
+        return ui::when(function() : bool { return $s->on->get(); }, function() : ui::View {
+            return ui::when(function() : bool { return $s->n->get() == 0; }, function() : ui::View {
+                return ui::each<Item>($s->items, function(Item $i) : string { return key($i); }, function(ui::Signal<Item> $i) : ui::View {
+                    return ui::el('i')->text(function() : string { return $i->get()->label; });
+                });
+            }, else: function() : ui::View {
+                return ui::fragment([ui::text('n '), ui::text(function() : string { return "{$s->n->get()}"; })]);
+            });
+        });
+    });
+}
+
+/**
+ * A plain list with a memo behind it: only the opened items.
+ */
+#[web::export]
+public function filtered() : bool
+{
+    return open(function(State $s) : ui::View {
+        $opened = ui::memo<array<Item>>(function() : array<Item> {
+            $out = array<Item>();
+            foreach ($s->items->read() as const &$i) {
+                if ($i->open) {
+                    $out->push($i);
+                }
+            }
+            return $out;
+        }, same: function(array<Item> $a, array<Item> $b) : bool { return false; });
+        return ui::each<Item>('ul', $opened, function(Item $i) : string { return key($i); }, function(ui::Signal<Item> $i) : ui::View {
+            return ui::el('li')->text(function() : string { return $i->get()->label; });
+        });
+    });
+}
+
+/**
+ * A view kept outside of the branch that shows it: it leaves and comes back,
+ * and keeps following while it is off the page.
+ */
+#[web::export]
+public function kept() : bool
+{
+    return open(function(State $s) : ui::View {
+        ui::View $mine = ui::fragment([
+            ui::el('b')->text('kept'),
+            ui::when(function() : bool { return $s->n->get() > 0; }, function() : ui::View { return ui::el('u'); })
+        ]);
+        return ui::when(function() : bool { return $s->on->get(); }, function() : ui::View { return $mine; });
+    });
+}
+
+#[web::export]
+public function drawing() : bool
+{
+    return open(function(State $s) : ui::View {
+        return ui::svg('svg')->attr('viewBox', '0 0 9 9')->child(
+            ui::svg('circle')
+                ->attr('r', function() : string { return "{$s->n->get()}"; })
+                ->show(function() : bool { return $s->on->get(); })
+                ->on(click: function(web::MouseEvent $e) : void { $s->clicks = $s->clicks + 1; })
+        );
+    });
+}
+
+// ---- the same object is the same object in JS
+
+public struct Kept
+{
+    public static Pet? $pet = null;
+    public static int32 $gone = 0;
+}
+
+#[web::export]
+public class Pet
+{
+    private string $name;
+
+    public constructor(string $name)
+    {
+        $this->name = $name;
+    }
+
+    /**
+     * Makes a pet the module keeps as well.
+     */
+    public constructor(kept: string $name)
+    {
+        $this->name = $name;
+        Pet $self = $this;
+        Kept::$pet = $self;
+    }
+
+    destructor()
+    {
+        Kept::$gone = Kept::$gone + 1;
+    }
+
+    public const function called() : string
+    {
+        return $this->name->clone();
+    }
+
+    public function me() : Pet
+    {
+        return $this;
+    }
+}
+
+#[web::export]
+public function pet() : Pet?
+{
+    return Kept::$pet;
+}
+
+#[web::export]
+public function pets() : array<Pet>
+{
+    Pet $p = guard Kept::$pet;
+    return [$p, Pet('other'), $p];
+}
+
+#[web::export]
+public function letGo() : void
+{
+    Kept::$pet = null;
+}
+
+#[web::export]
+public function gone() : int32
+{
+    return Kept::$gone;
+}

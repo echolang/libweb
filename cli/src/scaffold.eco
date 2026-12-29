@@ -1,0 +1,91 @@
+/**
+ * `ecoweb new <name>`: a module that builds and runs on the first try.
+ */
+
+namespace ecoweb;
+
+use std::env;
+use std::io;
+
+public struct Scaffold
+{
+    /**
+     * Without a `$libweb` checkout the manifest names no dependency, and
+     * `epm add` puts it there.
+     */
+    public static function create(const string& $name, const string& $libweb) : status<Failure>
+    {
+        if ($name->empty() || $name->contains('/') || $name->contains('\\') || $name->contains('"') || $name->starts('.')) {
+            return .error(.input("'{$name}' is not a name for a directory here"));
+        }
+        if (Sys::isDir($name) || Sys::isFile($name)) {
+            return .error(.input("{$name} already exists"));
+        }
+        if (!$libweb->empty() && !Sys::isFile("{$libweb}/runtime/runtime.js")) {
+            return .error(.input("{$libweb} is not a libweb checkout; pass --libweb <path>"));
+        }
+        Sys::mkdirs("{$name}/src");
+
+        $manifest = "/*\n * {$name}, an Echo app for the browser.\n *\n";
+        $manifest->append(" * `ecoweb dev` builds, serves and reloads. `ecoweb build` writes dist/.\n */\n\n");
+        $manifest->append("#[module: \"{$name}\"]\n");
+        $manifest->append("#[sources: \"src/*.eco\"]\n");
+        if (!$libweb->empty()) {
+            string $seen = Scaffold::seen($libweb);
+            $manifest->append("#[depends: \"{$seen}\"]\n");
+        }
+        $manifest->append("#[target: lib \{ name: \"{$name}\" }]\n\n");
+        $manifest->append("// the generated shim; WEB_NOGEN keeps a stale one out of regeneration\n");
+        $manifest->append(Builder::sources(''));
+
+        $app = "/**\n * The page calls `start` once the module is loaded.\n */\n\n";
+        string $space = Names::identifier($name);
+        $app->append("namespace {$space};\n\n");
+        $app->append("public class Tally\n\{\n    public int32 $clicks = 0;\n}\n\n");
+        $app->append("#[web::start]\n");
+        $app->append("public function start() : void\n\{\n");
+        $app->append("    web::Element $label = guard web::query('#count') else \{\n        return;\n    };\n");
+        $app->append("    web::Element $button = guard web::query('#inc') else \{\n        return;\n    };\n");
+        $app->append("    $tally = Tally();\n");
+        $app->append("    $button->on(click: function(web::MouseEvent $e) : void \{\n");
+        $app->append("        $tally->clicks = $tally->clicks + 1;\n");
+        $app->append("        $label->text(\"\{$tally->clicks}\");\n");
+        $app->append("    });\n}\n\n");
+        $app->append("/**\n * Callable from JS as `greet('you')`, typed in dist/{$name}.d.ts.\n */\n");
+        $app->append("#[web::export]\n");
+        $app->append("public function greet(string $who) : string\n\{\n    return \"Hello, \{$who}!\";\n}\n");
+
+        string $page = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n";
+        $page->append("  <title>{$name}</title>\n</head>\n<body>\n");
+        $page->append("  <p>Clicks: <span id=\"count\">0</span></p>\n");
+        $page->append("  <button id=\"inc\">Click me</button>\n");
+        $page->append("  <script type=\"module\">\n");
+        $page->append("    import init, \{ greet } from './dist/{$name}.js';\n");
+        $page->append("    await init();\n");
+        $page->append("    console.log(greet('browser'));\n");
+        $page->append("  </script>\n</body>\n</html>\n");
+
+        $ignore = "ecobuild/\nvendor/\n.web/\ndist/\n";
+
+        try Sys::put("{$name}/module.eco", $manifest);
+        try Sys::put("{$name}/src/app.eco", $app);
+        try Sys::put("{$name}/index.html", $page);
+        try Sys::put("{$name}/.gitignore", $ignore);
+        return .ok;
+    }
+
+    /**
+     * `$libweb`, relative to here, as the module one directory down has to
+     * write it.
+     */
+    public static function seen(const string& $libweb) : string
+    {
+        if ($libweb->starts('/') || $libweb->contains(':')) {
+            return $libweb->clone();
+        }
+        if ($libweb == '.') {
+            return '..';
+        }
+        return "../{$libweb}";
+    }
+}

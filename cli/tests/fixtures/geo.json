@@ -1,0 +1,575 @@
+{
+  "modules": [
+    {
+      "name": "geo",
+      "declarations": [
+        {
+          "kind": "struct",
+          "name": "Vec2",
+          "qualified": "geo::Vec2",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 8,
+          "column": 15,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "generics": [],
+          "fields": [
+            {
+              "name": "x",
+              "visibility": "public",
+              "static": false,
+              "type": {
+                "kind": "prim",
+                "name": "float64"
+              },
+              "doc": null,
+              "tools": []
+            },
+            {
+              "name": "y",
+              "visibility": "public",
+              "static": false,
+              "type": {
+                "kind": "prim",
+                "name": "float64"
+              },
+              "doc": null,
+              "tools": []
+            }
+          ],
+          "constructors": [],
+          "methods": [],
+          "destructor": false
+        },
+        {
+          "kind": "enum",
+          "name": "ParseError",
+          "qualified": "geo::ParseError",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 15,
+          "column": 13,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "generics": [],
+          "backing": null,
+          "cases": [
+            {
+              "name": "empty",
+              "discriminant": 0,
+              "payload": []
+            },
+            {
+              "name": "badDigit",
+              "discriminant": 1,
+              "payload": [
+                {
+                  "name": "at",
+                  "type": {
+                    "kind": "prim",
+                    "name": "int32"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "enum",
+          "name": "Shape",
+          "qualified": "geo::Shape",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 22,
+          "column": 13,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "generics": [],
+          "backing": null,
+          "cases": [
+            {
+              "name": "dot",
+              "discriminant": 0,
+              "payload": []
+            },
+            {
+              "name": "circle",
+              "discriminant": 1,
+              "payload": [
+                {
+                  "name": "radius",
+                  "type": {
+                    "kind": "prim",
+                    "name": "float64"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "rect",
+              "discriminant": 2,
+              "payload": [
+                {
+                  "name": "size",
+                  "type": {
+                    "kind": "named",
+                    "name": "geo::Vec2"
+                  }
+                },
+                {
+                  "name": "label",
+                  "type": {
+                    "kind": "string"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "Counter",
+          "qualified": "geo::Counter",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 101,
+          "column": 14,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "generics": [],
+          "fields": [
+            {
+              "name": "n",
+              "visibility": "private",
+              "static": false,
+              "type": {
+                "kind": "prim",
+                "name": "int32"
+              },
+              "doc": null,
+              "tools": []
+            }
+          ],
+          "constructors": [
+            {
+              "kind": "constructor",
+              "name": "Counter",
+              "qualified": "geo::Counter",
+              "visibility": "public",
+              "file": "geo.eco",
+              "line": 101,
+              "column": 14,
+              "doc": null,
+              "tools": [],
+              "export": null,
+              "params": [
+                {
+                  "name": "start",
+                  "label": null,
+                  "type": {
+                    "kind": "prim",
+                    "name": "int32"
+                  },
+                  "default": false
+                }
+              ],
+              "return": {
+                "kind": "named",
+                "name": "geo::Counter"
+              },
+              "generics": []
+            },
+            {
+              "kind": "constructor",
+              "name": "Counter",
+              "qualified": "geo::Counter",
+              "visibility": "public",
+              "file": "geo.eco",
+              "line": 101,
+              "column": 14,
+              "doc": null,
+              "tools": [],
+              "export": null,
+              "params": [
+                {
+                  "name": "start",
+                  "label": "twice",
+                  "type": {
+                    "kind": "prim",
+                    "name": "int32"
+                  },
+                  "default": false
+                }
+              ],
+              "return": {
+                "kind": "named",
+                "name": "geo::Counter"
+              },
+              "generics": []
+            }
+          ],
+          "methods": [
+            {
+              "kind": "method",
+              "name": "inc",
+              "qualified": "geo::inc",
+              "visibility": "public",
+              "file": "geo.eco",
+              "line": 115,
+              "column": 21,
+              "doc": null,
+              "tools": [],
+              "export": null,
+              "params": [
+                {
+                  "name": "by",
+                  "label": null,
+                  "type": {
+                    "kind": "prim",
+                    "name": "int32"
+                  },
+                  "default": true
+                }
+              ],
+              "return": {
+                "kind": "prim",
+                "name": "void"
+              },
+              "generics": []
+            },
+            {
+              "kind": "method",
+              "name": "value",
+              "qualified": "geo::value",
+              "visibility": "public",
+              "file": "geo.eco",
+              "line": 120,
+              "column": 27,
+              "doc": null,
+              "tools": [],
+              "export": null,
+              "params": [],
+              "return": {
+                "kind": "prim",
+                "name": "int32"
+              },
+              "generics": []
+            },
+            {
+              "kind": "method",
+              "name": "describe",
+              "qualified": "geo::describe",
+              "visibility": "public",
+              "file": "geo.eco",
+              "line": 125,
+              "column": 27,
+              "doc": null,
+              "tools": [],
+              "export": null,
+              "params": [
+                {
+                  "name": "prefix",
+                  "label": null,
+                  "type": {
+                    "kind": "string"
+                  },
+                  "default": false
+                }
+              ],
+              "return": {
+                "kind": "string"
+              },
+              "generics": []
+            },
+            {
+              "kind": "static",
+              "name": "zero",
+              "qualified": "geo::zero",
+              "visibility": "public",
+              "file": "geo.eco",
+              "line": 130,
+              "column": 28,
+              "doc": null,
+              "tools": [],
+              "export": null,
+              "params": [],
+              "return": {
+                "kind": "named",
+                "name": "geo::Counter"
+              },
+              "generics": []
+            }
+          ],
+          "destructor": false
+        },
+        {
+          "kind": "function",
+          "name": "parse",
+          "qualified": "geo::parse",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 33,
+          "column": 17,
+          "doc": "/**\n * Parse a decimal integer. Digits only, no sign.\n */",
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "export": null,
+          "params": [
+            {
+              "name": "raw",
+              "label": null,
+              "type": {
+                "kind": "string"
+              },
+              "default": false
+            }
+          ],
+          "return": {
+            "kind": "named",
+            "name": "result",
+            "args": [
+              {
+                "kind": "prim",
+                "name": "int32"
+              },
+              {
+                "kind": "named",
+                "name": "geo::ParseError"
+              }
+            ]
+          },
+          "generics": []
+        },
+        {
+          "kind": "function",
+          "name": "add",
+          "qualified": "geo::add",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 50,
+          "column": 17,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "export": null,
+          "params": [
+            {
+              "name": "a",
+              "label": null,
+              "type": {
+                "kind": "prim",
+                "name": "int32"
+              },
+              "default": false
+            },
+            {
+              "name": "b",
+              "label": null,
+              "type": {
+                "kind": "prim",
+                "name": "int32"
+              },
+              "default": false
+            }
+          ],
+          "return": {
+            "kind": "prim",
+            "name": "int32"
+          },
+          "generics": []
+        },
+        {
+          "kind": "function",
+          "name": "centroid",
+          "qualified": "geo::centroid",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 59,
+          "column": 17,
+          "doc": "/**\n * The centre of all points, or null for none.\n */",
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "export": null,
+          "params": [
+            {
+              "name": "points",
+              "label": null,
+              "type": {
+                "kind": "array",
+                "of": {
+                  "kind": "named",
+                  "name": "geo::Vec2"
+                }
+              },
+              "default": false
+            }
+          ],
+          "return": {
+            "kind": "optional",
+            "of": {
+              "kind": "named",
+              "name": "geo::Vec2"
+            }
+          },
+          "generics": []
+        },
+        {
+          "kind": "function",
+          "name": "area",
+          "qualified": "geo::area",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 75,
+          "column": 17,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "export": null,
+          "params": [
+            {
+              "name": "s",
+              "label": null,
+              "type": {
+                "kind": "named",
+                "name": "geo::Shape"
+              },
+              "default": false
+            }
+          ],
+          "return": {
+            "kind": "prim",
+            "name": "float64"
+          },
+          "generics": []
+        },
+        {
+          "kind": "function",
+          "name": "greet",
+          "qualified": "geo::greet",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 85,
+          "column": 17,
+          "doc": null,
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "export": null,
+          "params": [
+            {
+              "name": "name",
+              "label": null,
+              "type": {
+                "kind": "string"
+              },
+              "default": false
+            },
+            {
+              "name": "greeting",
+              "label": null,
+              "type": {
+                "kind": "string"
+              },
+              "default": true
+            }
+          ],
+          "return": {
+            "kind": "string"
+          },
+          "generics": []
+        },
+        {
+          "kind": "function",
+          "name": "tag",
+          "qualified": "geo::tag",
+          "visibility": "public",
+          "file": "geo.eco",
+          "line": 94,
+          "column": 17,
+          "doc": "/**\n * Hand a JS value back after setting a field on it.\n */",
+          "tools": [
+            {
+              "namespace": "web",
+              "name": "export",
+              "value": null
+            }
+          ],
+          "export": null,
+          "params": [
+            {
+              "name": "target",
+              "label": null,
+              "type": {
+                "kind": "named",
+                "name": "js::Value"
+              },
+              "default": false
+            },
+            {
+              "name": "label",
+              "label": null,
+              "type": {
+                "kind": "string"
+              },
+              "default": false
+            }
+          ],
+          "return": {
+            "kind": "named",
+            "name": "js::Value"
+          },
+          "generics": []
+        }
+      ]
+    }
+  ]
+}

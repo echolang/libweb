@@ -1,0 +1,42 @@
+/**
+ * JS modules as Echo interfaces.
+ *
+ * `#[web::import: "./audio.js"] public interface Audio { ... }` makes ecoweb
+ * generate a class that implements `Audio` by calling into that module, and
+ * register it before `#[web::start]` runs. Code asks for it by type:
+ *
+ *     web::imported<Audio>()
+ *
+ * so nothing a program writes names a generated symbol, and the module still
+ * compiles before the first bindgen.
+ */
+
+namespace web;
+
+internal struct Imports
+{
+    internal static map<type_id, erased> $all = map<type_id, erased>();
+}
+
+/**
+ * Register `$value` as the `T` that `imported<T>()` hands out. Generated
+ * bindings call this; a test can call it with a fake.
+ */
+public function provide<T>(T $value) : void
+{
+    Imports::$all[type_id<T>()] = erased::from(rc<T>($value));
+}
+
+/**
+ * The registered `T`, or null when nothing provided one.
+ */
+public function imported<T>() : T?
+{
+    if (!Imports::$all->has(type_id<T>())) {
+        return null;
+    }
+    erased $held = Imports::$all[type_id<T>()];
+    unsafe {
+        return assume<rc<T>>($held)->value;
+    }
+}

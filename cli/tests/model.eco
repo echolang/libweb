@@ -1,0 +1,210 @@
+internal function geoProgram() : ecoweb::Program
+{
+    string $text = guard std::fs::readfile('tests/fixtures/geo.json') else ($e) {
+        die("fixture: {$e->message()}");
+    };
+    json::Value $decls = guard json::parse($text) else ($e) {
+        die("fixture json: {$e}");
+    };
+    return ecoweb::Program::read($decls);
+}
+
+test reads_exported_declarations
+{
+    ecoweb::Program $p = geoProgram();
+    assert($p->problems->count() == 0);
+    assert($p->functions->count() == 6);
+    assert($p->types->count() == 4);
+    assert($p->functions[0]->name == 'parse');
+    assert($p->functions[0]->ret->spell() == 'result<int32, geo::ParseError>');
+    assert($p->functions[0]->ret->mangle() == 'res_i32_geo_ParseError');
+}
+
+test trailing_defaults_are_optional
+{
+    ecoweb::Program $p = geoProgram();
+    foreach ($p->functions as const &$f) {
+        if ($f->name == 'greet') {
+            assert($f->optionals() == 1);
+        }
+        if ($f->name == 'add') {
+            assert($f->optionals() == 0);
+        }
+    }
+}
+
+test classes_carry_ctors_and_methods
+{
+    ecoweb::Program $p = geoProgram();
+    ecoweb::TypeDecl $c = guard $p->find('geo::Counter') else {
+        die('no Counter');
+    };
+    assert($c->shape == ecoweb::Shape::object);
+    assert($c->ctors->count() == 2);
+    assert($c->ctors[1]->params[0]->label == 'twice');
+    assert($c->methods->count() == 4);
+    $handle = ecoweb::Ty(.named, 'geo::Counter', array<ecoweb::Ty>());
+    assert($p->scalar($handle));
+}
+
+test echo_shim_renders_geo
+{
+    ecoweb::Program $p = geoProgram();
+    $shim = ecoweb::EchoShim($p);
+    string $out = $shim->render();
+    std::fs::writefile('tests/out/bindings.eco.txt', $out);
+    assert($out->contains('#[export: "__web_parse"]'));
+    assert($out->contains('internal function write_res_i32_geo_ParseError'));
+}
+
+test js_and_dts_render_geo
+{
+    ecoweb::Program $p = geoProgram();
+    string $js = ecoweb::JsGlue($p)->render('geo', 'dist');
+    string $dts = ecoweb::TsTypes($p)->render();
+    std::fs::writefile('tests/out/geo.js', $js);
+    std::fs::writefile('tests/out/geo.d.ts', $dts);
+    assert($js->contains('export function parse(raw)'));
+    assert($dts->contains('export function parse(raw: string): number;'));
+}
+
+/**
+ * The problems of a module whose declarations are `$decls`, as JSON.
+ */
+internal function problems(const string& $decls) : array<string>
+{
+    $text = '{"modules": [{"declarations": [';
+    $text->append($decls);
+    $text->append(']}]}');
+    json::Value $v = guard json::parse($text) else ($e) {
+        die("test json: {$e}");
+    };
+    return ecoweb::Program::read($v)->problems;
+}
+
+internal function exported(const string& $name, const string& $qualified, const string& $params, const string& $ret) : string
+{
+    $out = '{"kind": "function", "name": "';
+    $out->append($name);
+    $out->append('", "qualified": "');
+    $out->append($qualified);
+    $out->append('", "tools": [{"namespace": "web", "name": "export", "value": null}], "params": [');
+    $out->append($params);
+    $out->append('], "return": ');
+    $out->append($ret);
+    $out->append('}');
+    return $out;
+}
+
+test a_name_js_cannot_declare_is_refused
+{
+    $int = '{"kind": "prim", "name": "int32"}';
+    assert(problems(exported('delete', 'a::delete', '', $int))->count() == 1);
+    assert(problems(exported('load', 'a::load', '', $int))->count() == 0);
+}
+
+test two_exports_of_one_name_are_refused
+{
+    $int = '{"kind": "prim", "name": "int32"}';
+    string $both = exported('same', 'a::same', '', $int);
+    $both->append(', ');
+    $both->append(exported('same', 'b::same', '', $int));
+    assert(problems($both)->count() == 1);
+}
+
+test a_result_inside_a_list_is_refused
+{
+    $result = '{"kind": "named", "name": "result", "args": [{"kind": "string"}, {"kind": "string"}]}';
+    assert(problems(exported('f', 'a::f', '', $result))->count() == 0);
+    $list = '{"kind": "array", "of": ';
+    $list->append($result);
+    $list->append('}');
+    assert(problems(exported('f', 'a::f', '', $list))->count() == 1);
+}
+
+test a_const_borrow_crosses_and_a_plain_one_does_not
+{
+    $int = '{"kind": "prim", "name": "int32"}';
+    $lent = '{"name": "s", "type": {"kind": "ptr", "borrow": true, "to": {"kind": "string", "const": true}}}';
+    $written = '{"name": "s", "type": {"kind": "ptr", "borrow": true, "to": {"kind": "string"}}}';
+    assert(problems(exported('f', 'a::f', $lent, $int))->count() == 0);
+    assert(problems(exported('f', 'a::f', $written, $int))->count() == 1);
+}
+
+test names_become_identifiers
+{
+    assert(ecoweb::Names::identifier('my-app') == 'my_app');
+    assert(ecoweb::Names::identifier('3d') == '_3d');
+}
+
+test libweb_is_found_from_inside_the_new_module
+{
+    assert(ecoweb::Scaffold::seen('.') == '..');
+    assert(ecoweb::Scaffold::seen('../libweb') == '../../libweb');
+    assert(ecoweb::Scaffold::seen('/opt/libweb') == '/opt/libweb');
+}
+
+test a_libweb_of_another_boundary_is_refused
+{
+    int32 $mine = ecoweb::Builder::ABI;
+    assert((ecoweb::Builder::abi("// x\nexport const ABI = 7;\n") ?? 0) == 7);
+    assert(!ecoweb::Builder::matches("a\r\nexport const ABI = {$mine};\r\n", 'lib')->failed());
+
+    $old = ecoweb::Builder::matches("export const ABI = {$mine - 1};\n", 'lib');
+    assert($old->failure()->message()->ends('update libweb'));
+    $new = ecoweb::Builder::matches("export const ABI = {$mine + 1};\n", 'lib');
+    assert($new->failure()->message()->ends('update ecoweb'));
+    $none = ecoweb::Builder::matches("const RESERVED = 8;\n", 'lib');
+    assert($none->failure()->message()->contains('does not say'));
+}
+
+test this_checkout_matches_itself
+{
+    string $runtime = guard std::fs::readfile('../runtime/runtime.js');
+    assert(!ecoweb::Builder::matches($runtime, '..')->failed());
+}
+
+test dev_serves_only_the_module_directory
+{
+    assert(ecoweb::Dev::inside('index.html'));
+    assert(ecoweb::Dev::inside('dist/app.js'));
+    assert(ecoweb::Dev::inside('web/'));
+    assert(!ecoweb::Dev::inside('/etc/hosts'));
+    assert(!ecoweb::Dev::inside('a//b'));
+    assert(!ecoweb::Dev::inside('../secret'));
+    assert(!ecoweb::Dev::inside('a/../../secret'));
+    assert(!ecoweb::Dev::inside('.env'));
+    assert(!ecoweb::Dev::inside('C:/x'));
+}
+
+test dev_answers_only_this_machine
+{
+    assert(ecoweb::Dev::local('127.0.0.1:8000'));
+    assert(ecoweb::Dev::local('localhost'));
+    assert(!ecoweb::Dev::local('evil.example:8000'));
+    assert(!ecoweb::Dev::local(''));
+}
+
+test strip_drops_debug_sections_only
+{
+    $wasm = '';
+    foreach ([0, 97, 115, 109, 1, 0, 0, 0] as const &$b) {
+        $wasm->push($b as uint8);
+    }
+    // custom ".debug_x" with one byte, then custom "name" with one byte
+    string $kept = $wasm->clone();
+    $wasm->push(0);
+    $wasm->push(10);
+    $wasm->push(8);
+    $wasm->append('.debug_x');
+    $wasm->push(7);
+    $name = '';
+    $name->push(0);
+    $name->push(6);
+    $name->push(4);
+    $name->append('name');
+    $name->push(7);
+    $wasm->append($name);
+    $kept->append($name);
+    assert(ecoweb::Wasm::strip($wasm) == $kept);
+}

@@ -1,0 +1,573 @@
+/**
+ * Views: elements built by chaining, with closures where a value should
+ * follow signals.
+ *
+ *     ui::el('p')->text(function() : string { return "{$count->get()} clicks"; })
+ *
+ * A closure argument becomes an effect owned by the current root, so the
+ * text above changes when `$count` does and nothing else is touched. Event
+ * handlers run inside `ui::batch`, so a handler that sets three signals
+ * updates the page once, and are taken off when the current root is disposed.
+ *
+ * `Element` is the one that chains. `View` is whatever can be put on a page:
+ * an element, text, or a range of nodes whose number changes, like the rows
+ * of `ui::each` or the branch `ui::when` shows.
+ */
+
+namespace ui;
+
+/**
+ * The last value a binding wrote.
+ */
+internal class Written<T>
+{
+    internal T? $last = null;
+}
+
+/**
+ * The place on the page a binding writes to. A struct each and not a closure,
+ * so a binding is one closure and no more.
+ */
+internal interface Target<T>
+{
+    const function write(const T& $now) : void;
+}
+
+internal struct TextOf : Target<string>
+{
+    internal web::Element $el;
+
+    internal const function write(const string& $now) : void
+    {
+        $this->el->text($now);
+    }
+}
+
+internal struct DataOf : Target<string>
+{
+    internal web::Text $node;
+
+    internal const function write(const string& $now) : void
+    {
+        $this->node->data($now);
+    }
+}
+
+internal struct AttrOf : Target<string>
+{
+    internal web::Element $el;
+    internal string $name;
+
+    internal const function write(const string& $now) : void
+    {
+        js::report($this->el->setAttribute($this->name, $now));
+    }
+}
+
+internal struct ClassOf : Target<bool>
+{
+    internal web::Element $el;
+    internal string $name;
+
+    internal const function write(const bool& $now) : void
+    {
+        $this->el->cls($this->name, $now);
+    }
+}
+
+internal struct StyleOf : Target<string>
+{
+    internal web::HTMLElement $el;
+    internal string $property;
+
+    internal const function write(const string& $now) : void
+    {
+        $this->el->css($this->property, $now);
+    }
+}
+
+internal struct HiddenOf : Target<bool>
+{
+    internal web::HTMLElement $el;
+
+    internal const function write(const bool& $now) : void
+    {
+        $this->el->hidden(!$now);
+    }
+}
+
+/**
+ * SVG has no `hidden`.
+ */
+internal struct DisplayOf : Target<bool>
+{
+    internal web::Element $el;
+
+    internal const function write(const bool& $now) : void
+    {
+        if ($now) {
+            $this->el->removeAttribute('display');
+        } else {
+            js::report($this->el->setAttribute('display', 'none'));
+        }
+    }
+}
+
+/**
+ * Write what `$fn` computes to `$to`, now and after every change. A value
+ * equal to the one before leaves the page alone.
+ */
+internal function follow<T, W : Target<T>>(function<T()> $fn, W $to) : void
+{
+    $written = Written<T>();
+    react(function() : bool {
+        T $now = $fn();
+        if ($written->last != null) {
+            T $before = guard $written->last;
+            if ($before == $now) {
+                return false;
+            }
+        }
+        $to->write($now);
+        $written->last = $now;
+        return false;
+    });
+}
+
+/**
+ * `$fn`, with every signal it sets reaching the page in one update.
+ */
+internal function batched<E>(function<void(E)> $fn) : function<void(E)>
+{
+    return function(E $e) : void {
+        ui::batch(function() : void {
+            $fn($e);
+        });
+    };
+}
+
+/**
+ * Tie a listener to the current root. A view built outside of one keeps its
+ * listeners for as long as the element lives.
+ */
+internal function hold(web::Subscription $s) : void
+{
+    ui::cleanup(function() : void {
+        web::Subscription $mine = $s;
+        $mine->stop();
+    });
+}
+
+/**
+ * `insertBefore` without the node it answers, which would be a slot and
+ * another crossing to let go of it. A node that does not fit is reported on
+ * the console.
+ */
+internal function insert(const web::Node& $parent, const web::Node& $node, const js::Value& $before) : void
+{
+    web::web_Node_place($parent->jsHandle(), $node->jsHandle(), $before->jsHandle());
+    js::Error $e = guard js::thrown() else {
+        return;
+    };
+    $e->report();
+}
+
+/**
+ * Something to put on a page: one node, or a run of neighbours from `first`
+ * to `last`. An `Element` turns into one by itself.
+ *
+ * The nodes of a run live in a fragment of their own until they are placed,
+ * and go back there when they are taken off, so a run stays together and what
+ * keeps it up to date never loses it.
+ */
+public struct View
+{
+    internal web::Node $first;
+    internal web::Node $last;
+    // null for a single node
+    internal web::DocumentFragment? $home;
+
+    #[implicit]
+    public static function from(Element $e) : View
+    {
+        $node = web::Node($e->el->raw);
+        return View($node, $node, null);
+    }
+
+    /**
+     * An empty run between two comments. What goes into it goes in front of
+     * `last`.
+     */
+    internal static function range() : View
+    {
+        $home = web::document()->createDocumentFragment();
+        $first = web::Node(web::document()->createComment('')->raw);
+        $last = web::Node(web::document()->createComment('')->raw);
+        js::report<web::Node>($home->appendChild($first));
+        js::report<web::Node>($home->appendChild($last));
+        return View($first, $last, $home);
+    }
+
+    /**
+     * Put it into `$parent` in front of `$before`, a node or `null` for the
+     * end, from wherever it is now.
+     */
+    internal const function place(const web::Node& $parent, const js::Value& $before) : void
+    {
+        web::DocumentFragment $home = guard $this->home else {
+            insert($parent, $this->first, $before);
+            return;
+        };
+        if ($home->hasChildNodes()) {
+            insert($parent, web::Node($home->raw), $before);
+            return;
+        }
+        $this->move($parent, $before);
+    }
+
+    /**
+     * Take it off the page. It can be placed again.
+     */
+    internal const function remove() : void
+    {
+        web::DocumentFragment $home = guard $this->home else {
+            // text has the same `remove` as an element
+            web::Element($this->first->raw)->remove();
+            return;
+        };
+        $this->move(web::Node($home->raw), js::Value::nil());
+    }
+
+    /**
+     * Move the run one node at a time.
+     */
+    private const function move(const web::Node& $parent, const js::Value& $before) : void
+    {
+        web::Node $from = guard $this->first->parentNode() else {
+            return;
+        };
+        web::Node $also = guard $this->last->parentNode() else {
+            return;
+        };
+        if (!$from->raw->equals($also->raw)) {
+            // somebody else moved one end, and the walk would not stop at it
+            return;
+        }
+        web::Node $at = $this->first;
+        while (true) {
+            web::Node? $next = $at->nextSibling();
+            insert($parent, $at, $before);
+            if ($at->raw->equals($this->last->raw)) {
+                return;
+            }
+            web::Node $following = guard $next else {
+                return;
+            };
+            $at = $following;
+        }
+    }
+}
+
+/**
+ * One element, built by chaining.
+ */
+public struct Element
+{
+    public web::Element $el;
+    private bool $svg = false;
+
+    public constructor(web::Element $el)
+    {
+        $this->el = $el;
+    }
+
+    internal constructor(svg: web::Element $el)
+    {
+        $this->el = $el;
+        $this->svg = true;
+    }
+
+    public const function text(const string& $text) : Element
+    {
+        $this->el->text($text);
+        return $this;
+    }
+
+    public const function text(function<string()> $fn) : Element
+    {
+        follow<string, TextOf>($fn, TextOf($this->el));
+        return $this;
+    }
+
+    public const function attr(const string& $name, const string& $value) : Element
+    {
+        js::report($this->el->setAttribute($name, $value));
+        return $this;
+    }
+
+    public const function attr(const string& $name, function<string()> $fn) : Element
+    {
+        follow<string, AttrOf>($fn, AttrOf($this->el, $name->clone()));
+        return $this;
+    }
+
+    public const function cls(const string& $name) : Element
+    {
+        $this->el->cls($name);
+        return $this;
+    }
+
+    /**
+     * The class while `$on()` is true.
+     */
+    public const function cls(const string& $name, function<bool()> $on) : Element
+    {
+        follow<bool, ClassOf>($on, ClassOf($this->el, $name->clone()));
+        return $this;
+    }
+
+    public const function css(const string& $property, const string& $value) : Element
+    {
+        web::HTMLElement($this->el->raw)->css($property, $value);
+        return $this;
+    }
+
+    public const function css(const string& $property, function<string()> $fn) : Element
+    {
+        // SVG elements have a `style` as well
+        follow<string, StyleOf>($fn, StyleOf(web::HTMLElement($this->el->raw), $property->clone()));
+        return $this;
+    }
+
+    /**
+     * Shown while `$visible()` is true, `display: none` otherwise. The element
+     * stays and keeps its state; `ui::when` builds it anew.
+     */
+    public const function show(function<bool()> $visible) : Element
+    {
+        if ($this->svg) {
+            follow<bool, DisplayOf>($visible, DisplayOf($this->el));
+            return $this;
+        }
+        follow<bool, HiddenOf>($visible, HiddenOf(web::HTMLElement($this->el->raw)));
+        return $this;
+    }
+
+    /**
+     * Two-way: the input shows `$model`, typing sets it.
+     */
+    public const function bind(value: Signal<string> $model) : Element
+    {
+        $el = $this->el;
+        ui::effect(function() : void {
+            string $want = $model->get();
+            if ($el->raw->get('value')->text() != $want) {
+                js::report($el->raw->set('value', $want));
+            }
+        });
+        hold($el->on(input: function(web::Event $e) : void {
+            ui::batch(function() : void {
+                $model->set($el->raw->get('value')->text());
+            });
+        }));
+        return $this;
+    }
+
+    public const function on(click: function<void(web::MouseEvent)> $fn) : Element
+    {
+        hold($this->el->on(click: batched<web::MouseEvent>($fn)));
+        return $this;
+    }
+
+    public const function on(input: function<void(web::Event)> $fn) : Element
+    {
+        hold($this->el->on(input: batched<web::Event>($fn)));
+        return $this;
+    }
+
+    public const function on(change: function<void(web::Event)> $fn) : Element
+    {
+        hold($this->el->on(change: batched<web::Event>($fn)));
+        return $this;
+    }
+
+    public const function on(keydown: function<void(web::KeyboardEvent)> $fn) : Element
+    {
+        hold($this->el->on(keydown: batched<web::KeyboardEvent>($fn)));
+        return $this;
+    }
+
+    public const function on(submit: function<void(web::Event)> $fn) : Element
+    {
+        hold($this->el->on(submit: function(web::Event $e) : void {
+            $e->preventDefault();
+            ui::batch(function() : void {
+                $fn($e);
+            });
+        }));
+        return $this;
+    }
+
+    public const function child(const View& $child) : Element
+    {
+        $child->place(web::Node($this->el->raw), js::Value::nil());
+        return $this;
+    }
+
+    /**
+     * A text node with fixed content.
+     */
+    public const function child(const string& $text) : Element
+    {
+        $this->el->append(web::text($text));
+        return $this;
+    }
+
+    /**
+     * A text node that follows `$fn`.
+     */
+    public const function child(function<string()> $fn) : Element
+    {
+        web::Text $node = web::text('');
+        $this->el->append($node);
+        follow<string, DataOf>($fn, DataOf($node));
+        return $this;
+    }
+}
+
+/**
+ * A new HTML element.
+ */
+public function el(const string& $tag) : Element
+{
+    return Element(web::Element(web::create($tag)->raw));
+}
+
+/**
+ * A new SVG element, `ui::svg('svg')` and everything inside of it. Dies on
+ * something that is not a tag name, like `ui::el`.
+ */
+public function svg(const string& $tag) : Element
+{
+    web::Element $made = guard web::document()->createElementNS('http://www.w3.org/2000/svg', $tag) else ($e) {
+        die("ui::svg: {$e}");
+    };
+    return Element(svg: $made);
+}
+
+/**
+ * Any node, as a view. For what is built with `web` alone.
+ */
+public function node<T : web::NodeLike>(const T& $node) : View
+{
+    $it = web::Node(js::Value(retain: $node->jsHandle()));
+    return View($it, $it, null);
+}
+
+/**
+ * Text without an element around it.
+ */
+public function text(const string& $text) : View
+{
+    return ui::node<web::Text>(web::text($text));
+}
+
+/**
+ * Text that follows `$fn`.
+ */
+public function text(function<string()> $fn) : View
+{
+    $node = web::text('');
+    follow<string, DataOf>($fn, DataOf($node));
+    return ui::node<web::Text>($node);
+}
+
+/**
+ * Several views as one, without an element around them.
+ */
+public function fragment(const array<View>& $views) : View
+{
+    // the comments give it two ends that stay, whatever the views do
+    $range = View::range();
+    web::DocumentFragment $home = guard $range->home;
+    $parent = web::Node($home->raw);
+    foreach ($views as const &$v) {
+        $v->place($parent, $range->last->raw);
+    }
+    return $range;
+}
+
+/**
+ * `$then()` while `$on()` is true, nothing otherwise.
+ *
+ * The view is built each time `$on()` becomes true, and its effects and
+ * listeners are gone when it becomes false. `Element::show` only hides.
+ */
+public function when(function<bool()> $on, function<View()> $then) : View
+{
+    return branch($on, function(bool $now) : View? {
+        if ($now) {
+            return $then();
+        }
+        return null;
+    });
+}
+
+/**
+ * `$then()` while `$on()` is true, `$other()` while it is not.
+ */
+public function when(function<bool()> $on, function<View()> $then, else: function<View()> $other) : View
+{
+    return branch($on, function(bool $now) : View? {
+        if ($now) {
+            return $then();
+        }
+        return $other();
+    });
+}
+
+internal function branch(function<bool()> $on, function<View?(bool)> $build) : View
+{
+    $range = View::range();
+    $end = $range->last;
+    // a memo, so only a different answer builds anything
+    $now = ui::memo<bool>($on);
+    ui::effect(function() : void {
+        bool $is = $now->get();
+        // the effect owns what the branch makes, so it goes before the next one
+        View? $made = ui::untrack<View?>(function() : View? {
+            return $build($is);
+        });
+        View $view = guard $made else {
+            return;
+        };
+        ui::cleanup(function() : void {
+            $view->remove();
+        });
+        web::Node $parent = guard $end->parentNode() else {
+            // something else took the page apart
+            return;
+        };
+        $view->place($parent, $end->raw);
+    });
+    return $range;
+}
+
+/**
+ * Render `$view()` into the element matching `$selector`, under a new root.
+ * Dispose the root to stop its effects, take its listeners off and remove it
+ * from the page. Null when nothing matches `$selector`.
+ */
+public function mount(const string& $selector, function<View()> $view) : Root?
+{
+    web::Element $host = guard web::query($selector) else {
+        return null;
+    };
+    return ui::root(function() : void {
+        $v = $view();
+        $v->place(web::Node($host->raw), js::Value::nil());
+        ui::cleanup(function() : void {
+            $v->remove();
+        });
+    });
+}

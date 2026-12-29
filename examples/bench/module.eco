@@ -1,0 +1,13 @@
+/*
+ * How much the boundary costs: build and change rows through the generated
+ * `web` calls, through `ui`, and in plain JS for comparison.
+ */
+
+#[module: "bench"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "bench" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

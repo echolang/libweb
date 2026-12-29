@@ -1,0 +1,160 @@
+/**
+ * A shopping list in the ui layer. State is three signals; the view is
+ * described once and keeps itself up to date.
+ */
+
+namespace reactive;
+
+public struct Entry
+{
+    public int32 $id;
+    public string $name;
+    public bool $got = false;
+}
+
+public class Store
+{
+    public ui::Signal<array<Entry>> $entries;
+    public ui::Signal<string> $draft;
+    public ui::Signal<int32> $clicks;
+    public int32 $next = 1;
+
+    public constructor()
+    {
+        $start = array<Entry>();
+        $this->entries = ui::signal<array<Entry>>($start);
+        $this->draft = ui::signal<string>('');
+        $this->clicks = ui::signal<int32>(0);
+    }
+
+    public function add() : void
+    {
+        string $name = str::trim($this->draft->peek());
+        if ($name->empty()) {
+            return;
+        }
+        int32 $id = $this->next;
+        $this->next = $this->next + 1;
+        $this->entries->mutate(function(array<Entry>& $list) : void {
+            $list->push(Entry($id, $name));
+        });
+        $this->draft->set('');
+    }
+
+    public function toggle(int32 $id) : void
+    {
+        $this->entries->mutate(function(array<Entry>& $list) : void {
+            for (usize $i = 0; $i < $list->count(); $i++) {
+                if ($list[$i]->id == $id) {
+                    $list[$i]->got = !$list[$i]->got;
+                }
+            }
+        });
+    }
+
+    public function drop(int32 $id) : void
+    {
+        $this->entries->mutate(function(array<Entry>& $list) : void {
+            for (usize $i = 0; $i < $list->count(); $i++) {
+                if ($list[$i]->id == $id) {
+                    $list->remove($i);
+                    return;
+                }
+            }
+        });
+    }
+
+    public function reverse() : void
+    {
+        $this->entries->mutate(function(array<Entry>& $list) : void {
+            usize $n = $list->count();
+            for (usize $i = 0; $i < $n / 2; $i++) {
+                Entry $a = $list[$i];
+                $list[$i] = $list[$n - 1 - $i];
+                $list[$n - 1 - $i] = $a;
+            }
+        });
+    }
+
+    public function open() : int32
+    {
+        int32 $n = 0;
+        foreach ($this->entries->read() as const &$e) {
+            if (!$e->got) {
+                $n = $n + 1;
+            }
+        }
+        return $n;
+    }
+}
+
+public struct App
+{
+    public static Store? $store = null;
+}
+
+#[web::start]
+public function start() : void
+{
+    $s = Store();
+    App::$store = $s;
+    ui::Memo<int32> $open = ui::memo<int32>(function() : int32 {
+        return $s->open();
+    });
+
+    ui::mount('#app', function() : ui::View {
+        return ui::el('main')
+            ->child(ui::el('h1')->text('Shopping'))
+            ->child(ui::el('form')
+                ->on(submit: function(web::Event $e) : void {
+                    $s->add();
+                })
+                ->child(ui::el('input')->attr('id', 'draft')->attr('placeholder', 'Add an item')->bind(value: $s->draft))
+                ->child(ui::el('button')->attr('id', 'add')->text('Add')))
+            ->child(ui::el('p')->attr('id', 'summary')->text(function() : string {
+                int32 $total = $s->entries->read()->count() as int32;
+                return "{$open->get()} of {$total} still to get";
+            }))
+            ->child(ui::el('p')->attr('id', 'preview')->show(function() : bool {
+                return !$s->draft->get()->empty();
+            })->text(function() : string {
+                return "adding: {$s->draft->get()}";
+            }))
+            ->child(ui::each<Entry>('ul', $s->entries, function(Entry $e) : string {
+                return "{$e->id}";
+            }, function(ui::Signal<Entry> $e) : ui::View {
+                int32 $id = $e->peek()->id;
+                return ui::el('li')
+                    ->attr('data-id', "{$id}")
+                    ->cls('got', function() : bool {
+                        return $e->get()->got;
+                    })
+                    ->child(ui::el('span')->text(function() : string {
+                        return $e->get()->name;
+                    })->on(click: function(web::MouseEvent $m) : void {
+                        $s->toggle($id);
+                    }))
+                    ->child(ui::el('button')->cls('drop')->text('×')->on(click: function(web::MouseEvent $m) : void {
+                        $s->drop($id);
+                    }));
+            }, same: function(Entry $a, Entry $b) : bool {
+                return $a->got == $b->got && $a->name == $b->name;
+            }))
+            ->child(ui::el('button')->attr('id', 'reverse')->text('Reverse')->on(click: function(web::MouseEvent $m) : void {
+                $s->reverse();
+            }));
+    });
+}
+
+/**
+ * The number of live effects is not observable from JS, but the number of
+ * entries is; the page's test reads it.
+ */
+#[web::export]
+public function count() : int32
+{
+    Store $s = guard App::$store else {
+        return 0;
+    };
+    return $s->entries->read()->count() as int32;
+}

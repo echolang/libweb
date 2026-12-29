@@ -1,0 +1,136 @@
+/**
+ * Which interfaces become Echo types. Everything they mention that is not
+ * on this list crosses as a `js::Value`, so the list can grow one name at a
+ * time without breaking what is already bound.
+ */
+
+namespace webidl;
+
+public struct Select
+{
+    public static function dom() : array<string>
+    {
+        array<string> $names = [
+            'EventTarget', 'Event', 'UIEvent', 'MouseEvent', 'KeyboardEvent', 'WheelEvent',
+            'InputEvent', 'FocusEvent', 'CustomEvent', 'PointerEvent',
+            'Node', 'Document', 'DocumentFragment', 'Element', 'CharacterData', 'Text', 'Comment',
+            'NodeList', 'HTMLCollection', 'DOMTokenList', 'DOMRect', 'DOMRectReadOnly',
+            'CSSStyleDeclaration', 'CSSStyleProperties',
+            'HTMLElement', 'HTMLDivElement', 'HTMLSpanElement', 'HTMLParagraphElement',
+            'HTMLHeadingElement', 'HTMLBodyElement', 'HTMLButtonElement', 'HTMLInputElement',
+            'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLOptionElement', 'HTMLFormElement',
+            'HTMLLabelElement', 'HTMLAnchorElement', 'HTMLImageElement', 'HTMLCanvasElement',
+            'HTMLUListElement', 'HTMLOListElement', 'HTMLLIElement', 'HTMLTemplateElement',
+            'Window', 'Location', 'History', 'Storage', 'Performance',
+            'CanvasRenderingContext2D', 'ImageData', 'TextMetrics', 'CanvasGradient', 'Path2D',
+            'WebGL2RenderingContext', 'WebGLObject', 'WebGLBuffer', 'WebGLProgram', 'WebGLShader',
+            'WebGLTexture', 'WebGLFramebuffer', 'WebGLRenderbuffer', 'WebGLUniformLocation',
+            'WebGLActiveInfo', 'WebGLVertexArrayObject', 'WebGLQuery', 'WebGLSampler', 'WebGLSync',
+            'WebGLTransformFeedback', 'WebGLShaderPrecisionFormat'
+        ];
+        return $names;
+    }
+
+    /**
+     * Mixins and interfaces whose constants become `webgl::NAME`.
+     */
+    public static function webglConstants() : array<string>
+    {
+        array<string> $names = ['WebGLRenderingContextBase', 'WebGL2RenderingContextBase'];
+        return $names;
+    }
+
+    /**
+     * Members that throw in ordinary use, on bad input or by browser policy,
+     * and so return a `result` or `status`. WebIDL does not say which these
+     * are. Anything else that throws is a bug in the program and stops it,
+     * unless it runs in `js::attempt`.
+     *
+     * Named after the interface or mixin that declares them: `Owner.member`
+     * is an operation or a getter, `Owner.member=` a setter, `Owner.new` the
+     * constructor. An entry that matches nothing stops the generator.
+     */
+    public static function fallible() : array<string>
+    {
+        array<string> $names = [
+            // selectors, names and markup that do not parse
+            'ParentNode.querySelector', 'ParentNode.querySelectorAll', 'Element.closest', 'Element.matches',
+            'Element.webkitMatchesSelector',
+            'Element.setAttribute', 'Element.setAttributeNS', 'Element.toggleAttribute',
+            'Element.innerHTML=', 'Element.outerHTML=', 'Element.setHTMLUnsafe',
+            'Element.insertAdjacentElement', 'Element.insertAdjacentHTML', 'Element.insertAdjacentText',
+            'Document.createElement', 'Document.createElementNS', 'Document.createAttribute',
+            'Document.createAttributeNS', 'Document.createProcessingInstruction', 'Document.createCDATASection',
+            'Document.createEvent',
+            'DOMTokenList.add', 'DOMTokenList.remove', 'DOMTokenList.toggle', 'DOMTokenList.replace',
+            // throws on a list that has no supported tokens, `classList` too
+            'DOMTokenList.supports',
+            'ElementContentEditable.contentEditable=',
+            'XPathEvaluatorBase.createExpression', 'XPathEvaluatorBase.evaluate',
+
+            // a node that cannot go there, or is not there
+            'Node.appendChild', 'Node.insertBefore', 'Node.replaceChild', 'Node.removeChild',
+            'ParentNode.append', 'ParentNode.prepend', 'ParentNode.replaceChildren', 'ParentNode.moveBefore',
+            'ChildNode.before', 'ChildNode.after', 'ChildNode.replaceWith',
+            'Document.importNode', 'Document.adoptNode', 'Document.body=',
+            'Element.setAttributeNode', 'Element.setAttributeNodeNS', 'Element.removeAttributeNode',
+            'Element.attachShadow', 'HTMLElement.attachInternals', 'HTMLElement.outerText=',
+            'HTMLElement.showPopover', 'HTMLElement.hidePopover', 'HTMLElement.togglePopover',
+            'HTMLSelectElement.add',
+
+            // offsets past the end
+            'CharacterData.substringData', 'CharacterData.insertData', 'CharacterData.deleteData',
+            'CharacterData.replaceData', 'Text.splitText',
+            'HTMLTextAreaElement.setRangeText',
+
+            // an input whose type has no selection, `email` and `number` for two
+            'HTMLInputElement.setSelectionRange', 'HTMLInputElement.setRangeText',
+            'HTMLInputElement.selectionStart=', 'HTMLInputElement.selectionEnd=',
+            'HTMLInputElement.selectionDirection=',
+
+            // urls and text that do not parse, values that cannot be cloned
+            'Location.href=', 'Location.protocol=', 'Location.assign', 'Location.replace',
+            'Window.open', 'Window.postMessage',
+            'WindowOrWorkerGlobalScope.atob', 'WindowOrWorkerGlobalScope.btoa',
+            'WindowOrWorkerGlobalScope.structuredClone',
+            'History.pushState', 'History.replaceState',
+
+            // browser policy: sandbox, quota, user activation, tainted canvas
+            'WindowLocalStorage.localStorage', 'WindowSessionStorage.sessionStorage', 'Storage.setItem',
+            'Document.cookie', 'Document.cookie=', 'Document.domain=',
+            'Element.setPointerCapture', 'Element.releasePointerCapture',
+            'HTMLInputElement.showPicker', 'HTMLSelectElement.showPicker',
+            'HTMLCanvasElement.toDataURL', 'HTMLCanvasElement.toBlob',
+            'HTMLCanvasElement.transferControlToOffscreen',
+            'WebGL2RenderingContextOverloads.texImage2D', 'WebGL2RenderingContextOverloads.texSubImage2D',
+
+            // drawing with a broken image, a color that is none, a size of 0
+            'CanvasDrawImage.drawImage', 'CanvasFillStrokeStyles.createPattern', 'CanvasGradient.addColorStop',
+            'CanvasImageData.getImageData', 'CanvasImageData.putImageData', 'CanvasImageData.createImageData',
+            'ImageData.new',
+
+            // a negative radius, one frame of an animation is enough
+            'CanvasPath.arc', 'CanvasPath.arcTo', 'CanvasPath.ellipse', 'CanvasPath.roundRect',
+            'CanvasFillStrokeStyles.createRadialGradient',
+
+            // an input of another type, a length below 0
+            'HTMLInputElement.value=', 'HTMLInputElement.valueAsNumber=', 'HTMLInputElement.valueAsDate=',
+            'HTMLInputElement.stepUp', 'HTMLInputElement.stepDown',
+            'HTMLInputElement.maxLength=', 'HTMLInputElement.minLength=', 'HTMLInputElement.size=',
+            'HTMLTextAreaElement.maxLength=', 'HTMLTextAreaElement.minLength=',
+            'HTMLFormElement.requestSubmit',
+
+            'EventTarget.dispatchEvent'
+        ];
+        return $names;
+    }
+
+    /**
+     * The IDL files read, from `idl/`.
+     */
+    public static function files() : array<string>
+    {
+        array<string> $files = ['dom', 'html', 'uievents', 'cssom', 'geometry', 'hr-time', 'webgl1', 'webgl2', 'fetch', 'xhr', 'pointerevents', 'cssom-view', 'touch-events'];
+        return $files;
+    }
+}

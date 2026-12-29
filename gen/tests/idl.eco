@@ -1,0 +1,25 @@
+test parses_an_interface_with_members
+{
+    $p = webidl::Parser('[Exposed=Window] interface A : B { readonly attribute unsigned long long n; undefined go(optional DOMString? s = null, long... rest); };');
+    array<webidl::Definition> $defs = $p->definitions();
+    assert($p->problems->count() == 0);
+    assert($defs->count() == 1);
+    assert($defs[0]->name == 'A');
+    assert($defs[0]->parent == 'B');
+    assert($defs[0]->members->count() == 2);
+    assert($defs[0]->members[0]->type->name == 'unsigned long long');
+    assert($defs[0]->members[1]->args->count() == 2);
+    assert($defs[0]->members[1]->args[0]->optional);
+    assert($defs[0]->members[1]->args[1]->variadic);
+}
+
+test mixins_and_partials_merge
+{
+    $reg = webidl::Registry();
+    $p = webidl::Parser('interface A { attribute long x; }; partial interface A { attribute long y; }; interface mixin M { attribute long z; }; A includes M;');
+    $reg->add($p->definitions());
+    $reg->finish();
+    array<webidl::Owned> $members = $reg->members('A');
+    assert($members->count() == 3);
+    assert($members[2]->member->owner == 'M');
+}

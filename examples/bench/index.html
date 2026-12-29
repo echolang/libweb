@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>libweb bench</title></head>
+<body>
+<pre id="out">running…</pre>
+<ul id="direct"></ul>
+<div id="reactive"></div>
+<ul id="vanilla"></ul>
+<script type="module">
+import init, * as b from './dist/bench.js';
+await init();
+
+const time = (fn) => { const t = performance.now(); fn(); return performance.now() - t; };
+// `before` is not timed
+const best = (fn, before = () => {}, runs = 5) =>
+  +Math.min(...Array.from({ length: runs }, () => (before(), time(fn)))).toFixed(2);
+const vanilla = (n) => {
+  const list = document.getElementById('vanilla');
+  list.textContent = '';
+  for (let i = 0; i < n; i++) {
+    const li = document.createElement('li');
+    li.textContent = `row ${i}`;
+    li.classList.toggle('row', true);
+    list.append(li);
+  }
+};
+const rows = [];
+for (const n of [1000, 10000]) {
+  const row = { n };
+  row.vanilla = best(() => vanilla(n));
+  row.direct = best(() => b.direct(n));
+  // the list has to be mounted before it can be cleared and filled
+  b.reactive(n);
+  row.build = best(() => b.reactive(n), b.clear);
+  row.update = best(b.tick);
+  row.same = best(() => b.reactive(n));
+  row.append = best(() => b.reactive(n + 1), () => b.reactive(n));
+  row.swap = best(() => b.swapped(n), () => b.reactive(n));
+  row.clear = best(b.clear, () => b.reactive(n));
+  row.effects = best(() => b.effects(n));
+  row.classes = best(() => b.classes(n));
+  rows.push(row);
+}
+// complains about the keys, on purpose
+rows.push({ n: 1000, repeated: best(() => b.repeated(1000)) }, { n: 4000, repeated: best(() => b.repeated(4000)) });
+window.bench = rows;
+document.getElementById('out').textContent = JSON.stringify(rows, null, 1);
+document.getElementById('direct').textContent = '';
+document.getElementById('vanilla').textContent = '';
+b.clear();
+</script>
+</body>
+</html>

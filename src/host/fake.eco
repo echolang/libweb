@@ -1,0 +1,345 @@
+/**
+ * A stand in for the browser, so `echoc test` runs the heap, the callback
+ * table and the DOM wrappers natively.
+ *
+ * It is not a JS engine. It remembers the strings and numbers that went into
+ * a slot, answers kinds for those, and writes every other call into a log a
+ * test reads back. `FakeHost::fire` plays the part of JS calling a callback.
+ */
+
+namespace js;
+
+public struct FakeHost
+{
+    public static map<uint32, string> $strings = map<uint32, string>();
+    public static map<uint32, float64> $numbers = map<uint32, float64>();
+    // the registration behind each JS function, by the slot it sits in
+    internal static map<uint32, Ticket> $callbacks = map<uint32, Ticket>();
+    public static array<uint32> $dropped = array<uint32>();
+    public static array<string> $log = array<string>();
+    // arguments of the calls under way, by frame
+    internal static map<uint32, array<uint32>> $frames = map<uint32, array<uint32>>();
+    private static uint32 $nextFrame = 0;
+    public static string $returned = '';
+    public static array<uint32> $lastArgs = array<uint32>();
+
+    /**
+     * What the next fallible import throws, as text.
+     */
+    public static string? $failure = null;
+
+    /**
+     * Call the JS function in slot `$fn` the way a browser would, with
+     * `$args` as its arguments. Answers what the callback returned, as
+     * text, or null when `$fn` is not a callback Echo made.
+     */
+    public static function fire(uint32 $fn, const array<Value>& $args) : string?
+    {
+        if (!FakeHost::$callbacks->has($fn)) {
+            return null;
+        }
+        Ticket $to = FakeHost::$callbacks[$fn];
+        array<uint32> $ids = arr::room<uint32>($args->count());
+        foreach ($args as const &$a) {
+            $ids->push($a->slot());
+        }
+        FakeHost::$nextFrame = FakeHost::$nextFrame + 1;
+        uint32 $frame = FakeHost::$nextFrame;
+        FakeHost::$frames[$frame] = $ids;
+        FakeHost::$returned = '#0';
+        Callbacks::invoke($to->slot, $to->generation, $frame, $args->count() as uint32);
+        FakeHost::$frames->remove($frame);
+        return FakeHost::$returned;
+    }
+
+    /**
+     * Forget everything, between tests.
+     */
+    public static function reset() : void
+    {
+        FakeHost::$strings->clear();
+        FakeHost::$numbers->clear();
+        FakeHost::$callbacks->clear();
+        FakeHost::$dropped->clear();
+        FakeHost::$log->clear();
+        FakeHost::$frames->clear();
+        FakeHost::$failure = null;
+    }
+
+    internal static function describe(uint32 $id) : string
+    {
+        if (FakeHost::$strings->has($id)) {
+            return FakeHost::$strings[$id];
+        }
+        if (FakeHost::$numbers->has($id)) {
+            float64 $n = FakeHost::$numbers[$id];
+            return "{$n}";
+        }
+        return "#{$id}";
+    }
+
+    internal static function copy(uint32 $out, uint32 $from) : void
+    {
+        if (FakeHost::$strings->has($from)) {
+            FakeHost::$strings[$out] = FakeHost::$strings[$from];
+        }
+        if (FakeHost::$numbers->has($from)) {
+            FakeHost::$numbers[$out] = FakeHost::$numbers[$from];
+        }
+    }
+}
+
+internal function hostDrop(uint32 $id) : void
+{
+    FakeHost::$dropped->push($id);
+    FakeHost::$strings->remove($id);
+    FakeHost::$numbers->remove($id);
+    // a JS function outlives its slot when something else holds it, like a
+    // listener does, so the callback table is not touched here
+}
+
+internal function hostString(uint32 $out, ptr<const uint8> $bytes, usize $len) : void
+{
+    FakeHost::$strings[$out] = str::from($bytes:$, $len);
+}
+
+internal function hostNumber(uint32 $out, float64 $value) : void
+{
+    FakeHost::$numbers[$out] = $value;
+}
+
+internal function hostObject(uint32 $out) : void
+{
+    FakeHost::$log->push("object #{$out}");
+}
+
+internal function hostArray(uint32 $out) : void
+{
+    FakeHost::$log->push("array #{$out}");
+}
+
+internal function hostGet(uint32 $out, uint32 $target, ptr<const uint8> $key, usize $len) : void
+{
+    string $name = str::from($key:$, $len);
+    string $on = FakeHost::describe($target);
+    FakeHost::$log->push("get {$on}.{$name}");
+}
+
+internal function hostGetIndex(uint32 $out, uint32 $target, uint32 $index) : void
+{
+    string $on = FakeHost::describe($target);
+    FakeHost::$log->push("get {$on}[{$index}]");
+}
+
+internal function hostSet(uint32 $target, ptr<const uint8> $key, usize $len, uint32 $value) : void
+{
+    string $name = str::from($key:$, $len);
+    string $on = FakeHost::describe($target);
+    string $to = FakeHost::describe($value);
+    FakeHost::$log->push("set {$on}.{$name} = {$to}");
+    failNow();
+}
+
+internal function hostSetIndex(uint32 $target, uint32 $index, uint32 $value) : void
+{
+    string $on = FakeHost::describe($target);
+    string $to = FakeHost::describe($value);
+    FakeHost::$log->push("set {$on}[{$index}] = {$to}");
+    failNow();
+}
+
+internal function hostCall(
+    uint32 $out,
+    uint32 $target,
+    ptr<const uint8> $name,
+    usize $len,
+    ptr<const uint32> $args,
+    uint32 $argc
+) : int32
+{
+    string $on = FakeHost::describe($target);
+    string $method = str::from($name:$, $len);
+    $line = "call {$on}.{$method}(";
+    FakeHost::$lastArgs->clear();
+    for (uint32 $i = 0; $i < $argc; $i++) {
+        if ($i > 0) {
+            $line->append(', ');
+        }
+        FakeHost::$lastArgs->push($args:$[$i]);
+        $line->append(FakeHost::describe($args:$[$i]));
+    }
+    $line->append(')');
+    FakeHost::$log->push($line);
+    return 0;
+}
+
+internal function hostApply(uint32 $out, uint32 $fn, uint32 $self, ptr<const uint32> $args, uint32 $argc) : int32
+{
+    string $on = FakeHost::describe($fn);
+    FakeHost::$log->push("apply {$on} with {$argc}");
+    return 0;
+}
+
+internal function hostConstruct(uint32 $out, uint32 $ctor, ptr<const uint32> $args, uint32 $argc) : int32
+{
+    string $on = FakeHost::describe($ctor);
+    FakeHost::$log->push("construct {$on} with {$argc}");
+    return 0;
+}
+
+internal function hostKind(uint32 $id) : int32
+{
+    if ($id == 1) {
+        return 1;
+    }
+    if ($id == 2 || $id == 3) {
+        return 2;
+    }
+    if (FakeHost::$numbers->has($id)) {
+        return 3;
+    }
+    if (FakeHost::$strings->has($id)) {
+        return 4;
+    }
+    if (FakeHost::$callbacks->has($id)) {
+        return 6;
+    }
+    return 0;
+}
+
+internal function hostToNumber(uint32 $id) : float64
+{
+    if (FakeHost::$numbers->has($id)) {
+        return FakeHost::$numbers[$id];
+    }
+    return 0.0;
+}
+
+internal function hostTruthy(uint32 $id) : int32
+{
+    if ($id == 2) {
+        return 1;
+    }
+    if (FakeHost::$numbers->has($id)) {
+        if (FakeHost::$numbers[$id] != 0.0) {
+            return 1;
+        }
+        return 0;
+    }
+    if (FakeHost::$strings->has($id)) {
+        if (FakeHost::$strings[$id]->empty()) {
+            return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+internal function hostToString(uint32 $id, ptr<usize> $len) : ptr<uint8>
+{
+    string $text = FakeHost::describe($id);
+    ptr<uint8> $bytes = jsAlloc($text->size());
+    mem::copy($bytes:$, $text->data(), $text->size());
+    $len = $text->size();
+    return $bytes:$;
+}
+
+internal function hostEquals(uint32 $a, uint32 $b) : int32
+{
+    if ($a == $b) {
+        return 1;
+    }
+    return 0;
+}
+
+internal function hostInstanceOf(uint32 $value, uint32 $ctor) : int32
+{
+    return 0;
+}
+
+internal function hostCallback(uint32 $out, uint32 $slot, uint32 $generation) : void
+{
+    FakeHost::$callbacks[$out] = Ticket($slot, $generation);
+}
+
+internal function hostArg(uint32 $out, uint32 $frame, uint32 $index) : int32
+{
+    if (!FakeHost::$frames->has($frame)) {
+        return 0;
+    }
+    FakeHost::copy($out, FakeHost::$frames[$frame][$index as usize]);
+    return 1;
+}
+
+internal function hostReturn(uint32 $frame, uint32 $id) : void
+{
+    FakeHost::$returned = FakeHost::describe($id);
+}
+
+internal function hostView(uint32 $out, int32 $kind, ptr<const uint8> $bytes, usize $count) : void
+{
+    FakeHost::$log->push("view {$kind} x{$count}");
+}
+
+internal function hostCopy(uint32 $out, int32 $kind, ptr<const uint8> $bytes, usize $count) : void
+{
+    FakeHost::$log->push("copy {$kind} x{$count}");
+}
+
+internal function hostMessage(uint32 $id, ptr<usize> $len) : ptr<uint8>
+{
+    return hostToString($id, $len:$);
+}
+
+internal function hostUnhandled(uint32 $id) : void
+{
+    string $what = FakeHost::describe($id);
+    die("a JS exception reached no result: {$what}");
+}
+
+internal function hostByteLength(uint32 $id) : int32
+{
+    if (FakeHost::$strings->has($id)) {
+        return FakeHost::$strings[$id]->size() as int32;
+    }
+    return -1;
+}
+
+internal function hostCopyBytes(uint32 $id, ptr<uint8> $into, usize $len) : void
+{
+    if (FakeHost::$strings->has($id)) {
+        string $text = FakeHost::$strings[$id];
+        mem::copy($into:$, $text->data(), $len);
+    }
+}
+
+/**
+ * What a fallible import does at its end.
+ */
+internal function failNow() : void
+{
+    if (FakeHost::$failure != null) {
+        jsFail();
+    }
+}
+
+internal function hostThrown(uint32 $out) : void
+{
+    FakeHost::$strings[$out] = FakeHost::$failure ?? '';
+    FakeHost::$failure = null;
+}
+
+internal function hostAttempt() : void
+{
+}
+
+internal function hostAttempted(uint32 $out) : int32
+{
+    return 0;
+}
+
+internal function hostReport(uint32 $id) : void
+{
+    string $what = FakeHost::describe($id);
+    FakeHost::$log->push("report {$what}");
+}

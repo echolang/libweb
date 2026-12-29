@@ -1,0 +1,127 @@
+/**
+ * The generated wrappers, on the recording stubs of the fake host.
+ */
+
+internal function tagOf(const web::Element& $el) : uint32
+{
+    return $el->jsHandle();
+}
+
+internal function targetOf(web::EventTarget $t) : uint32
+{
+    return $t->jsHandle();
+}
+
+internal function asNode(const web::HTMLElement& $el) : web::Node
+{
+    return $el;
+}
+
+internal function pick(const web::Element& $el) : string
+{
+    return 'element';
+}
+
+internal function pick(const web::HTMLElement& $el) : string
+{
+    return 'html';
+}
+
+test a_wrapper_calls_its_import
+{
+    web::FakeWeb::reset();
+    $li = web::create('li');
+    $child = web::create('b');
+    guard $li->appendChild($child);
+    guard $li->setAttribute('id', 'x');
+    assert(js::FakeHost::$log->count() == 4);
+    uint32 $a = $li->jsHandle();
+    uint32 $b = $child->jsHandle();
+    assert(js::FakeHost::$log[0] == "web_Document_createElement_1 #5, li -> #{$a}");
+    assert(js::FakeHost::$log[2]->starts("web_Node_appendChild_1 #{$a}, #{$b} -> #"));
+    assert(js::FakeHost::$log[3] == "web_Element_setAttribute_2 #{$a}, id, x");
+}
+
+test stubs_answer_what_they_are_told
+{
+    web::FakeWeb::reset();
+    $el = web::create('p');
+    assert($el->text() == '');
+    web::FakeWeb::$texts['web_Node_textContent_get'] = 'hello';
+    assert($el->text() == 'hello');
+    web::FakeWeb::$numbers['web_Element_clientWidth_get'] = 40.0;
+    assert($el->clientWidth() == 40);
+    assert(web::query('#there') != null);
+    web::FakeWeb::$absent['web_ParentNode_querySelector_1'] = true;
+    assert(web::query('#gone') == null);
+    assert(web::FakeWeb::calls('web_ParentNode_querySelector_1') == 2);
+}
+
+test a_class_is_one_crossing
+{
+    web::FakeWeb::reset();
+    $el = web::create('p');
+    usize $before = js::FakeHost::$log->count();
+    $el->cls('on');
+    $el->cls('on', false);
+    assert(js::FakeHost::$log->count() == $before + 2);
+}
+
+test a_throwing_setter_hands_the_exception_back
+{
+    web::FakeWeb::reset();
+    $el = web::create('p');
+    js::FakeHost::$failure = 'no parent';
+    status<js::Error> $done = $el->outerHTML('<p>');
+    assert($done->failed());
+    assert($done->failure()->message() == 'no parent');
+    assert(!$el->outerHTML('<p>')->failed());
+}
+
+test a_throwing_constructor_hands_the_exception_back
+{
+    web::FakeWeb::reset();
+    js::FakeHost::$failure = 'zero';
+    result<web::ImageData, js::Error> $made = web::ImageData::create(0, 1);
+    assert($made->failed());
+    $image = guard web::ImageData::create(1, 1);
+    assert($image->width() == 0);
+}
+
+test an_element_stands_in_for_its_ancestors
+{
+    web::FakeWeb::reset();
+    uint32 $live = js::jsLive();
+    // a function, so everything is gone before the count
+    $go = function() : void {
+        $el = web::create('p');
+        uint32 $id = $el->jsHandle();
+        usize $crossings = js::FakeHost::$log->count();
+        assert(tagOf($el) == $id);
+        assert(targetOf($el) == $id);
+        assert(asNode($el)->jsHandle() == $id);
+        web::Element $up = $el;
+        array<web::Node> $all = [$el, $up];
+        $all->push($el);
+        assert($all->count() == 3 && $all[2]->jsHandle() == $id);
+        web::Element? $maybe = $el;
+        assert($maybe != null);
+        // nothing asked the browser
+        assert(js::FakeHost::$log->count() == $crossings);
+    };
+    $go();
+    assert(js::jsLive() == $live);
+}
+
+test the_closest_overload_and_the_checked_cast_still_win
+{
+    web::FakeWeb::reset();
+    $el = web::create('p');
+    assert(pick($el) == 'html');
+    web::Node $node = $el;
+    assert(web::Element::from($node) != null);
+    web::FakeWeb::$absent['web_is_HTMLInputElement'] = true;
+    assert(web::HTMLInputElement::from($el) == null);
+    guard $el->insertBefore($node, js::Value::nil());
+    guard $el->insertBefore(web::text('x'), $node);
+}

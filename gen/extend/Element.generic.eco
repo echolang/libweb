@@ -1,0 +1,9 @@
+    /**
+     * Append `$child` as the last child. A child that cannot go here, an
+     * ancestor of this element for one, is reported on the console;
+     * `appendChild` hands the error back instead.
+     */
+    public const function append<T : NodeLike>(const T& $child) : void
+    {
+        js::report<Node>($this->appendChild($child));
+    }

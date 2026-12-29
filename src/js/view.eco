@@ -1,0 +1,127 @@
+/**
+ * Echo arrays as JS typed arrays.
+ *
+ * `js::view` lends the array's own memory to the APIs that read bytes and are
+ * done: `bufferData`, `uniformMatrix4fv`, `texImage2D`. No copy, so the view
+ * exists only inside the closure it is handed to. `js::copy` is for whatever
+ * JS keeps, like the pixels of an `ImageData`.
+ */
+
+namespace js;
+
+internal enum ViewKind : int32
+{
+    case u8 = 0;
+    case i8 = 1;
+    case u16 = 2;
+    case i16 = 3;
+    case u32 = 4;
+    case i32 = 5;
+    case f32 = 6;
+    case f64 = 7;
+}
+
+internal function lend(ViewKind $kind, ptr<const uint8> $bytes, usize $count, function<void(Value)> $fn) : void
+{
+    uint32 $out = Heap::alloc();
+    hostView($out, $kind->value(), $bytes:$, $count);
+    $view = Value(adopt: $out);
+    $fn($view);
+    // `$fn` may have kept a copy; it finds `undefined`, not freed memory
+    hostDrop($out);
+}
+
+internal function copyOf(ViewKind $kind, ptr<const uint8> $bytes, usize $count) : Value
+{
+    uint32 $out = Heap::alloc();
+    hostCopy($out, $kind->value(), $bytes:$, $count);
+    return Value(adopt: $out);
+}
+
+/**
+ * Run `$fn` with a typed array over `$data`, a `Float32Array` for `float32`
+ * and so on. Inside, hand it straight to the call that reads it: it shows the
+ * wrong bytes once `$data` changes size, and JS must not keep it.
+ */
+public function view(const array<float32>& $data, function<void(Value)> $fn) : void
+{
+    lend(.f32, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<float64>& $data, function<void(Value)> $fn) : void
+{
+    lend(.f64, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<uint8>& $data, function<void(Value)> $fn) : void
+{
+    lend(.u8, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<int8>& $data, function<void(Value)> $fn) : void
+{
+    lend(.i8, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<uint16>& $data, function<void(Value)> $fn) : void
+{
+    lend(.u16, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<int16>& $data, function<void(Value)> $fn) : void
+{
+    lend(.i16, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<uint32>& $data, function<void(Value)> $fn) : void
+{
+    lend(.u32, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+public function view(const array<int32>& $data, function<void(Value)> $fn) : void
+{
+    lend(.i32, $data->data() as ptr<const uint8>, $data->count(), $fn);
+}
+
+/**
+ * A typed array of its own with what is in `$data` now. JS may keep it.
+ */
+public function copy(const array<float32>& $data) : Value
+{
+    return copyOf(.f32, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<float64>& $data) : Value
+{
+    return copyOf(.f64, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<uint8>& $data) : Value
+{
+    return copyOf(.u8, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<int8>& $data) : Value
+{
+    return copyOf(.i8, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<uint16>& $data) : Value
+{
+    return copyOf(.u16, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<int16>& $data) : Value
+{
+    return copyOf(.i16, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<uint32>& $data) : Value
+{
+    return copyOf(.u32, $data->data() as ptr<const uint8>, $data->count());
+}
+
+public function copy(const array<int32>& $data) : Value
+{
+    return copyOf(.i32, $data->data() as ptr<const uint8>, $data->count());
+}

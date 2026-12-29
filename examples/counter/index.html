@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>libweb counter</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 3rem; }
+    button { font: inherit; padding: .4rem 1rem; }
+    #count { font-variant-numeric: tabular-nums; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <p>Clicks: <span id="count">0</span></p>
+  <button id="inc">Click me</button>
+  <ul id="log"></ul>
+  <script type="module">
+    import init from "./dist/counter.js";
+    window.echo = await init();
+  </script>
+</body>
+</html>

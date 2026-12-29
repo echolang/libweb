@@ -1,0 +1,16 @@
+/*
+ * The smallest libweb app: a button, a label, a count.
+ *
+ * `ecoweb dev` builds, serves and reloads it. The page imports the generated
+ * `dist/counter.js`, whose `init` loads the wasm and runs the `#[web::start]`
+ * function.
+ */
+
+#[module: "counter"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "counter" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

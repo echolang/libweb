@@ -1,0 +1,195 @@
+/**
+ * How the generated stubs in `fake_web.eco` play the browser: each writes its
+ * call into `js::FakeHost::$log` and answers something a wrapper can go on
+ * with. A log line is the import's name, what it was called with, and the slot
+ * it filled:
+ *
+ *     web_Document_createElement_1 #5, li -> #9
+ */
+
+namespace web;
+
+/**
+ * What the next calls answer, by import name. Without an entry a number is 0,
+ * a flag false, a text empty, and anything that could be null is there.
+ */
+public struct FakeWeb
+{
+    /**
+     * Numbers and flags, a flag being true for anything but 0.
+     */
+    public static map<string, float64> $numbers = map<string, float64>();
+
+    public static map<string, string> $texts = map<string, string>();
+
+    /**
+     * Imports that answer null, `web_is_*` among them for a cast that fails.
+     */
+    public static map<string, bool> $absent = map<string, bool>();
+
+    /**
+     * Forget everything, `js::FakeHost` included, between tests.
+     */
+    public static function reset() : void
+    {
+        FakeWeb::$numbers->clear();
+        FakeWeb::$texts->clear();
+        FakeWeb::$absent->clear();
+        js::FakeHost::reset();
+    }
+
+    /**
+     * How many calls of `$import` the log holds.
+     */
+    public static function calls(const string& $import) : int32
+    {
+        int32 $n = 0;
+        foreach (js::FakeHost::$log as const &$line) {
+            // the name ends at a space, `x_1` must not count `x_10`
+            if ($line == $import || $line->starts("{$import} ")) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+}
+
+/**
+ * One call of a stub: collect the arguments, then answer.
+ */
+internal class FakeCall
+{
+    private string $name;
+    private string $line;
+    private bool $first = true;
+
+    internal constructor(const string& $name)
+    {
+        $this->name = $name;
+        $this->line = $name;
+    }
+
+    internal function slot(uint32 $id) : FakeCall
+    {
+        return $this->add(js::FakeHost::describe($id));
+    }
+
+    internal function number(float64 $n) : FakeCall
+    {
+        return $this->add("{$n}");
+    }
+
+    internal function flag(bool $on) : FakeCall
+    {
+        return $this->add("{$on}");
+    }
+
+    internal function text(ptr<const uint8> $bytes, usize $len) : FakeCall
+    {
+        return $this->add(str::from($bytes:$, $len));
+    }
+
+    internal function done() : void
+    {
+        js::FakeHost::$log->push($this->line);
+    }
+
+    internal function made(uint32 $out) : void
+    {
+        $this->line->append(" -> #{$out}");
+        $this->done();
+    }
+
+    internal function number() : float64
+    {
+        $this->done();
+        if (FakeWeb::$numbers->has($this->name)) {
+            return FakeWeb::$numbers[$this->name];
+        }
+        return 0.0;
+    }
+
+    internal function flag() : bool
+    {
+        return $this->number() != 0.0;
+    }
+
+    /**
+     * Whether a nullable object is there. It is in `$out` then.
+     */
+    internal function found(uint32 $out) : int32
+    {
+        if ($this->absent()) {
+            $this->done();
+            return 0;
+        }
+        $this->made($out);
+        return 1;
+    }
+
+    /**
+     * As above, for a question that fills no slot.
+     */
+    internal function found() : int32
+    {
+        $this->done();
+        if ($this->absent()) {
+            return 0;
+        }
+        return 1;
+    }
+
+    /**
+     * The text to answer with.
+     */
+    internal const function answer() : string
+    {
+        if (FakeWeb::$texts->has($this->name)) {
+            return FakeWeb::$texts[$this->name];
+        }
+        return '';
+    }
+
+    internal const function absent() : bool
+    {
+        return FakeWeb::$absent->has($this->name);
+    }
+
+    private function add(const string& $argument) : FakeCall
+    {
+        if ($this->first) {
+            $this->line->append(' ');
+        } else {
+            $this->line->append(', ');
+        }
+        $this->first = false;
+        $this->line->append($argument);
+        return $this;
+    }
+}
+
+/**
+ * End `$call` with bytes the wrapper frees, the way JS hands a string over. A
+ * function, because a chain on a temporary cannot answer a pointer.
+ */
+internal function textOf(FakeCall $call, ptr<usize> $len) : ptr<uint8>
+{
+    $call->done();
+    $text = $call->answer();
+    ptr<uint8> $bytes = js::jsAlloc($text->size());
+    mem::copy($bytes:$, $text->data(), $text->size());
+    $len = $text->size();
+    return $bytes:$;
+}
+
+/**
+ * As above for a text that may be null.
+ */
+internal function maybeText(FakeCall $call, ptr<usize> $len) : ptr<uint8>
+{
+    if ($call->absent()) {
+        $call->done();
+        return null;
+    }
+    return textOf($call, $len:$);
+}

@@ -1,0 +1,50 @@
+/**
+ * The host surface as wasm imports. `runtime/runtime.js` fills module "js".
+ *
+ * Everything that crosses is a scalar: slot ids, byte pointers, lengths. An
+ * import that makes a JS value takes the `$out` slot Echo already reserved,
+ * so JS never picks an id. A call that can throw answers 0 or 1 and leaves
+ * either the result or the exception in `$out`. `js_set` and `js_set_index`
+ * have no `$out`: they keep the exception for `js_thrown` and raise a flag
+ * through `__js_fail`. An exception anywhere else ends the instance, unless a
+ * `js::attempt` is open.
+ */
+
+namespace js;
+
+#[wasm: import "js"]
+internal extern {
+    function js_drop as hostDrop(uint32 $id) : void;
+    function js_string as hostString(uint32 $out, ptr<const uint8> $bytes, usize $len) : void;
+    function js_number as hostNumber(uint32 $out, float64 $value) : void;
+    function js_object as hostObject(uint32 $out) : void;
+    function js_array as hostArray(uint32 $out) : void;
+    function js_get as hostGet(uint32 $out, uint32 $target, ptr<const uint8> $key, usize $len) : void;
+    function js_get_index as hostGetIndex(uint32 $out, uint32 $target, uint32 $index) : void;
+    function js_set as hostSet(uint32 $target, ptr<const uint8> $key, usize $len, uint32 $value) : void;
+    function js_set_index as hostSetIndex(uint32 $target, uint32 $index, uint32 $value) : void;
+    function js_call as hostCall(uint32 $out, uint32 $target, ptr<const uint8> $name, usize $len, ptr<const uint32> $args, uint32 $argc) : int32;
+    function js_apply as hostApply(uint32 $out, uint32 $fn, uint32 $self, ptr<const uint32> $args, uint32 $argc) : int32;
+    function js_construct as hostConstruct(uint32 $out, uint32 $ctor, ptr<const uint32> $args, uint32 $argc) : int32;
+    function js_kind as hostKind(uint32 $id) : int32;
+    function js_to_number as hostToNumber(uint32 $id) : float64;
+    function js_truthy as hostTruthy(uint32 $id) : int32;
+    function js_to_string as hostToString(uint32 $id, ptr<usize> $len) : ptr<uint8>;
+    function js_equals as hostEquals(uint32 $a, uint32 $b) : int32;
+    function js_instanceof as hostInstanceOf(uint32 $value, uint32 $ctor) : int32;
+    function js_callback as hostCallback(uint32 $out, uint32 $slot, uint32 $generation) : void;
+    function js_arg as hostArg(uint32 $out, uint32 $frame, uint32 $index) : int32;
+    function js_return as hostReturn(uint32 $frame, uint32 $id) : void;
+    function js_byte_length as hostByteLength(uint32 $id) : int32;
+    function js_copy_bytes as hostCopyBytes(uint32 $id, ptr<uint8> $into, usize $len) : void;
+    function js_thrown as hostThrown(uint32 $out) : void;
+    function js_attempt as hostAttempt() : void;
+    function js_attempted as hostAttempted(uint32 $out) : int32;
+    function js_report as hostReport(uint32 $id) : void;
+    function js_unhandled as hostUnhandled(uint32 $id) : void;
+    function js_message as hostMessage(uint32 $id, ptr<usize> $len) : ptr<uint8>;
+    function js_view as hostView(uint32 $out, int32 $kind, ptr<const uint8> $bytes, usize $count) : void;
+    function js_copy as hostCopy(uint32 $out, int32 $kind, ptr<const uint8> $bytes, usize $count) : void;
+}
+
+#[wasm: export "memory"]

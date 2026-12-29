@@ -1,0 +1,228 @@
+/**
+ * `ecoweb dev`: build once, serve the module directory, rebuild when a source
+ * changes, and reload open pages after a good build.
+ *
+ * Watching is polling. Twice a second a thread looks at the name and write
+ * time of every source and page file under the module, its local dependencies
+ * and libweb's own sources; any difference is a rebuild. HTML pages get a few lines of script that poll
+ * `/__ecoweb/version` and reload when it moves. A failed build leaves the
+ * version alone, so the page keeps running the last good wasm while the
+ * terminal shows echoc's errors.
+ *
+ * It listens on 127.0.0.1, answers only requests addressed to this machine,
+ * and serves nothing outside the module directory: any website open in the
+ * same browser can reach this port too.
+ */
+
+namespace ecoweb;
+
+use std::io;
+use std::thread;
+use std::time;
+
+#[atomic]
+public class Shared
+{
+    public atomic<int32> $version = atomic<int32>(0);
+}
+
+public struct Dev
+{
+    /**
+     * Serve until stopped. `$first` has read its manifest already.
+     */
+    public static function run(Builder $first, int32 $port) : status<Failure>
+    {
+        $shared = Shared();
+        string $echoc = $first->echoc;
+        string $out = $first->out;
+        array<string> $watch = $first->places;
+        // a vendored libweb is not among the places
+        bool $listed = false;
+        foreach ($watch as const &$place) {
+            $listed = $listed || $place == $first->libweb;
+        }
+        if (!$listed) {
+            $watch->push("{$first->libweb}/src");
+        }
+        // before the build, so a save during it is not missed
+        int64 $before = Dev::fingerprint($watch, $out);
+
+        status<Failure> $built = $first->compile();
+        if ($built->failed()) {
+            io::eprintln("ecoweb: {$built->failure()->message()} (fix it and save, dev keeps watching)");
+        }
+
+        thread::handle $watcher = guard thread::spawn(function[$shared, $echoc, $out, $watch, $before]() : void {
+            int64 $seen = $before;
+            while (true) {
+                time::sleep(time::duration::millis(400));
+                int64 $now = Dev::fingerprint($watch, $out);
+                if ($now == $seen) {
+                    continue;
+                }
+                $seen = $now;
+                $b = Builder();
+                $b->echoc = $echoc;
+                $b->out = $out;
+                $b->debug = true;
+                guard $b->build() else ($e) {
+                    io::eprintln("ecoweb: {$e->message()}");
+                    continue;
+                }
+                $shared->version->add(1);
+            }
+        }) else ($e) {
+            return .error(.input("could not start the watcher: {$e->message()}"));
+        };
+
+        $app = http::Server();
+        // around every route, one added later included
+        $app->wrap(function(http::Request $req, http::Next $next) : http::Response {
+            if (!Dev::local($req->header('Host') ?? '')) {
+                return http::Response(403, 'not addressed to this machine');
+            }
+            http::Response $r = $next->run($req);
+            $r->header('Cache-Control', 'no-store');
+            return $r;
+        });
+        $app->get('/__ecoweb/version', function(http::Request $req) : http::Response {
+            int32 $v = $shared->version->load();
+            return http::Response(text: "{$v}");
+        });
+        $app->get('/{path*}', function(http::Request $req) : http::Response {
+            return Dev::serve($req->param('path') ?? '');
+        });
+
+        io::println("ecoweb: serving http://127.0.0.1:{$port}/ (ctrl-c stops)");
+        guard $app->listen('127.0.0.1', $port) else ($e) {
+            return .error(.input("could not listen on port {$port}: {$e}"));
+        };
+        return .ok;
+    }
+
+    /**
+     * Whether `$host`, a `Host` header, names this machine. A website can
+     * point its own domain at 127.0.0.1, and then the browser would let it
+     * read the answers.
+     */
+    public static function local(const string& $host) : bool
+    {
+        string $name = $host->sub(0, $host->find(':'));
+        return $name == 'localhost' || $name == '127.0.0.1';
+    }
+
+    /**
+     * Whether `$path` stays inside the module directory. Hidden files stay
+     * private too, there may be a `.env` among them.
+     */
+    public static function inside(const string& $path) : bool
+    {
+        if ($path->contains('\\') || $path->contains(':')) {
+            return false;
+        }
+        array<string> $parts = str::split($path, '/')->owned();
+        for (usize $i = 0; $i < $parts->count(); $i++) {
+            // a trailing slash is a directory, an empty part before that an
+            // absolute path in disguise
+            bool $last = $i + 1 == $parts->count();
+            if ($parts[$i]->starts('.') || ($parts[$i]->empty() && (!$last || $i == 0))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * One file of the module directory. HTML gets the reload script.
+     */
+    public static function serve(const string& $requested) : http::Response
+    {
+        string $path = $requested->clone();
+        if ($path->empty()) {
+            $path = 'index.html';
+        }
+        if (!Dev::inside($path)) {
+            return http::Response::notFound();
+        }
+        if (Sys::isDir($path)) {
+            $path = "{$path}/index.html";
+        }
+        if (!Sys::isFile($path)) {
+            return http::Response::notFound();
+        }
+        if ($path->ends('.html')) {
+            string $html = guard std::fs::readfile($path) else {
+                return http::Response::notFound();
+            };
+            return http::Response(html: Dev::inject($html));
+        }
+        return http::Response(file: $path);
+    }
+
+    /**
+     * `$html` with the reload poller just before `</body>`, or at the end.
+     */
+    public static function inject(const string& $html) : string
+    {
+        $script = '<script type="module">let v=null;setInterval(async()=>{try{const t=await (await fetch("/__ecoweb/version")).text();if(v!==null&&t!==v)location.reload();v=t}catch(e){}},500);</script>';
+        usize $at = $html->find('</body>');
+        string $out = $html->sub(0, $at);
+        $out->append($script);
+        $out->append($html->sub($at, $html->size() - $at));
+        return $out;
+    }
+
+    /**
+     * A number that changes when any watched file is written, added, removed
+     * or renamed.
+     */
+    public static function fingerprint(const array<string>& $places, const string& $out) : int64
+    {
+        int64 $sum = Dev::walk('.', $out, 0);
+        foreach ($places as const &$p) {
+            $sum = $sum + Dev::walk($p, $out, 0);
+        }
+        return $sum;
+    }
+
+    private static function watched(const string& $name) : bool
+    {
+        array<string> $kinds = ['.eco', '.html', '.js', '.mjs', '.css', '.json', '.svg'];
+        foreach ($kinds as const &$k) {
+            if ($name->ends($k)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function walk(const string& $dir, const string& $out, int32 $depth) : int64
+    {
+        if ($depth > 8) {
+            return 0;
+        }
+        std::fs::dir $entries = guard std::fs::opendir($dir) else {
+            return 0;
+        };
+        int64 $sum = 0;
+        foreach ($entries as const &$e) {
+            string $name = $e->name();
+            if ($name->starts('.') || $name == 'ecobuild' || $name == 'dist' || $name == 'vendor' || $name == 'node_modules' || $name == $out) {
+                continue;
+            }
+            string $path = $e->path()->string();
+            if ($e->is_directory()) {
+                $sum = $sum + Dev::walk($path, $out, $depth + 1);
+            } else if (Dev::watched($name)) {
+                // the name goes in as well, so two files cannot cancel out
+                int64 $mix = Sys::mtime($path);
+                for (usize $i = 0; $i < $path->size(); $i++) {
+                    $mix = ($mix ^ ($path->byte($i) as int64)) * 1099511628211;
+                }
+                $sum = $sum + $mix;
+            }
+        }
+        return $sum;
+    }
+}

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>libweb cube</title>
+  <style>body { margin: 0; background: #14171f; display: grid; place-items: center; height: 100vh; }</style>
+</head>
+<body>
+  <canvas id="view" width="640" height="480"></canvas>
+  <script type="module">
+    import init, { frames } from './dist/cube.js';
+    window.echo = await init();
+    window.frames = frames;
+  </script>
+</body>
+</html>

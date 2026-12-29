@@ -1,0 +1,178 @@
+/**
+ * Set up the GL state once, then draw every frame.
+ */
+
+namespace cube;
+
+use std::io;
+
+const VERTEX = '#version 300 es
+in vec3 position;
+in vec3 color;
+uniform mat4 mvp;
+out vec3 tint;
+void main() {
+    tint = color;
+    gl_Position = mvp * vec4(position, 1.0);
+}';
+
+const FRAGMENT = '#version 300 es
+precision mediump float;
+in vec3 tint;
+out vec4 outColor;
+void main() {
+    outColor = vec4(tint, 1.0);
+}';
+
+/**
+ * Everything a frame needs, shared by `start` and the frame closure.
+ */
+public class Scene
+{
+    public web::WebGL2RenderingContext $gl;
+    public web::WebGLProgram $program;
+    public web::WebGLUniformLocation $mvp;
+    public float64 $aspect;
+    public float64 $angle = 0.0;
+    public int32 $frames = 0;
+
+    public constructor(web::WebGL2RenderingContext $gl, web::WebGLProgram $program, web::WebGLUniformLocation $mvp, float64 $aspect)
+    {
+        $this->gl = $gl;
+        $this->program = $program;
+        $this->mvp = $mvp;
+        $this->aspect = $aspect;
+    }
+
+    public function draw(float64 $dt) : void
+    {
+        $this->angle = $this->angle + $dt;
+        $this->frames = $this->frames + 1;
+        array<float32> $model = Mat4::mul(Mat4::rotateY($this->angle), Mat4::rotateX($this->angle * 0.7));
+        array<float32> $view = Mat4::mul(Mat4::translate(0.0, 0.0, -4.0), $model);
+        array<float32> $mvp = Mat4::mul(Mat4::perspective(0.9, $this->aspect, 0.1, 100.0), $view);
+
+        web::WebGL2RenderingContext $gl = $this->gl;
+        $gl->clearColor(0.08f, 0.09f, 0.12f, 1.0f);
+        $gl->clear(webgl::COLOR_BUFFER_BIT | webgl::DEPTH_BUFFER_BIT);
+        $gl->useProgram($this->program);
+        web::WebGLUniformLocation $at = $this->mvp;
+        js::view($mvp, function(js::Value $v) : void {
+            $gl->uniformMatrix4fv($at, false, $v);
+        });
+        $gl->drawElements(webgl::TRIANGLES, 36, webgl::UNSIGNED_SHORT, 0.0);
+    }
+}
+
+public struct App
+{
+    public static Scene? $scene = null;
+}
+
+internal function compile(const web::WebGL2RenderingContext& $gl, uint32 $kind, const string& $source) : web::WebGLShader?
+{
+    web::WebGLShader $shader = guard $gl->createShader($kind) else {
+        return null;
+    };
+    $gl->shaderSource($shader, $source);
+    $gl->compileShader($shader);
+    if (!$gl->getShaderParameter($shader, webgl::COMPILE_STATUS)->truthy()) {
+        string $log = $gl->getShaderInfoLog($shader) ?? '';
+        io::eprintln("cube: shader did not compile: {$log}");
+        return null;
+    }
+    return $shader;
+}
+
+#[web::start]
+public function start() : void
+{
+    web::Element $found = guard web::query('#view') else {
+        return;
+    };
+    web::HTMLCanvasElement $canvas = guard web::HTMLCanvasElement::from($found) else {
+        return;
+    };
+    web::WebGL2RenderingContext $gl = guard $canvas->webgl2() else {
+        io::eprintln('cube: this browser has no WebGL2');
+        return;
+    };
+
+    web::WebGLShader $vs = guard compile($gl, webgl::VERTEX_SHADER, VERTEX) else {
+        return;
+    };
+    web::WebGLShader $fs = guard compile($gl, webgl::FRAGMENT_SHADER, FRAGMENT) else {
+        return;
+    };
+    web::WebGLProgram $program = $gl->createProgram();
+    $gl->attachShader($program, $vs);
+    $gl->attachShader($program, $fs);
+    $gl->linkProgram($program);
+
+    // position xyz, color rgb; one colour per face
+    array<float32> $vertices = [
+        -1.0f, -1.0f, 1.0f, 0.9f, 0.3f, 0.3f,   1.0f, -1.0f, 1.0f, 0.9f, 0.3f, 0.3f,
+        1.0f, 1.0f, 1.0f, 0.9f, 0.3f, 0.3f,     -1.0f, 1.0f, 1.0f, 0.9f, 0.3f, 0.3f,
+        -1.0f, -1.0f, -1.0f, 0.3f, 0.8f, 0.4f,  -1.0f, 1.0f, -1.0f, 0.3f, 0.8f, 0.4f,
+        1.0f, 1.0f, -1.0f, 0.3f, 0.8f, 0.4f,    1.0f, -1.0f, -1.0f, 0.3f, 0.8f, 0.4f,
+        -1.0f, 1.0f, -1.0f, 0.3f, 0.5f, 0.95f,  -1.0f, 1.0f, 1.0f, 0.3f, 0.5f, 0.95f,
+        1.0f, 1.0f, 1.0f, 0.3f, 0.5f, 0.95f,    1.0f, 1.0f, -1.0f, 0.3f, 0.5f, 0.95f,
+        -1.0f, -1.0f, -1.0f, 0.95f, 0.8f, 0.3f, 1.0f, -1.0f, -1.0f, 0.95f, 0.8f, 0.3f,
+        1.0f, -1.0f, 1.0f, 0.95f, 0.8f, 0.3f,   -1.0f, -1.0f, 1.0f, 0.95f, 0.8f, 0.3f,
+        1.0f, -1.0f, -1.0f, 0.7f, 0.4f, 0.9f,   1.0f, 1.0f, -1.0f, 0.7f, 0.4f, 0.9f,
+        1.0f, 1.0f, 1.0f, 0.7f, 0.4f, 0.9f,     1.0f, -1.0f, 1.0f, 0.7f, 0.4f, 0.9f,
+        -1.0f, -1.0f, -1.0f, 0.3f, 0.85f, 0.85f, -1.0f, -1.0f, 1.0f, 0.3f, 0.85f, 0.85f,
+        -1.0f, 1.0f, 1.0f, 0.3f, 0.85f, 0.85f,  -1.0f, 1.0f, -1.0f, 0.3f, 0.85f, 0.85f
+    ];
+    array<uint16> $indices = arr::room<uint16>(36);
+    for (uint16 $face = 0; $face < 6; $face++) {
+        uint16 $b = $face * 4;
+        $indices->push($b);
+        $indices->push($b + 1);
+        $indices->push($b + 2);
+        $indices->push($b);
+        $indices->push($b + 2);
+        $indices->push($b + 3);
+    }
+
+    $gl->bindVertexArray($gl->createVertexArray());
+    $gl->bindBuffer(webgl::ARRAY_BUFFER, $gl->createBuffer());
+    js::view($vertices, function(js::Value $v) : void {
+        $gl->bufferData(webgl::ARRAY_BUFFER, $v, webgl::STATIC_DRAW);
+    });
+    $gl->bindBuffer(webgl::ELEMENT_ARRAY_BUFFER, $gl->createBuffer());
+    js::view($indices, function(js::Value $v) : void {
+        $gl->bufferData(webgl::ELEMENT_ARRAY_BUFFER, $v, webgl::STATIC_DRAW);
+    });
+
+    uint32 $position = $gl->getAttribLocation($program, 'position') as uint32;
+    uint32 $color = $gl->getAttribLocation($program, 'color') as uint32;
+    $gl->enableVertexAttribArray($position);
+    $gl->vertexAttribPointer($position, 3, webgl::FLOAT, false, 24, 0.0);
+    $gl->enableVertexAttribArray($color);
+    $gl->vertexAttribPointer($color, 3, webgl::FLOAT, false, 24, 12.0);
+    $gl->enable(webgl::DEPTH_TEST);
+
+    web::WebGLUniformLocation $mvp = guard $gl->getUniformLocation($program, 'mvp') else {
+        io::eprintln('cube: no mvp uniform');
+        return;
+    };
+    float64 $aspect = ($canvas->width() as float64) / ($canvas->height() as float64);
+    $scene = Scene($gl, $program, $mvp, $aspect);
+    App::$scene = $scene;
+    web::frame(function(float64 $dt) : void {
+        $scene->draw($dt);
+    });
+}
+
+/**
+ * Frames drawn so far, so a test can see the loop running.
+ */
+#[web::export]
+public function frames() : int32
+{
+    Scene $scene = guard App::$scene else {
+        return 0;
+    };
+    return $scene->frames;
+}

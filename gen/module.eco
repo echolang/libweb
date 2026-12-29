@@ -1,0 +1,22 @@
+/*
+ * libweb-gen - WebIDL in, `web` bindings out.
+ *
+ * Reads the pinned IDL in ../idl, writes ../src/web/api/*.eco, the import
+ * declarations and their native stubs in ../src/host/, and the JS glue in
+ * ../runtime/web-glue.js. A module of its own, like libglfw's generator, so a
+ * broken generated file cannot stop the tool that regenerates it.
+ *
+ *     echoc run --target generate            write the files
+ *     echoc run --target generate -- --check fail when they are stale
+ */
+
+#[module: "libweb-gen"]
+#[sources: "src/*.eco"]
+
+#[target: exe { name: "generate", entry: "main.eco" }] {
+    #[sources: "main.eco"]
+}
+
+#[target: test] {
+    #[sources: "tests/*.eco"]
+}

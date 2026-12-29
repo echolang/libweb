@@ -1,0 +1,70 @@
+    /**
+     * The first descendant matching `$selector`, or null. A selector that
+     * does not parse is reported on the console; `querySelector` hands the
+     * error back instead.
+     */
+    public const function query(const string& $selector) : Element?
+    {
+        Element? $found = guard $this->querySelector($selector) else ($e) {
+            $e->report();
+            return null;
+        };
+        return $found;
+    }
+
+    /**
+     * Every descendant matching `$selector`.
+     */
+    public const function queryAll(const string& $selector) : array<Element>
+    {
+        $out = array<Element>();
+        NodeList $found = guard $this->querySelectorAll($selector) else ($e) {
+            $e->report();
+            return $out;
+        };
+        uint32 $n = $found->length();
+        for (uint32 $i = 0; $i < $n; $i++) {
+            Node $node = guard $found->item($i) else {
+                continue;
+            };
+            Element $el = guard Element::from($node) else {
+                continue;
+            };
+            $out->push($el);
+        }
+        return $out;
+    }
+
+    /**
+     * Replace the content with plain text. Never parsed as markup.
+     */
+    public const function text(const string& $text) : void
+    {
+        $this->textContent($text);
+    }
+
+    public const function text() : string
+    {
+        return $this->textContent() ?? '';
+    }
+
+    /**
+     * Replace the content with parsed markup. Only for markup you trust.
+     */
+    public const function html(const string& $markup) : void
+    {
+        js::report($this->innerHTML($markup));
+    }
+
+    /**
+     * Add the class, or remove it when `$on` is false.
+     */
+    public const function cls(const string& $name, bool $on = true) : void
+    {
+        // not `classList()->toggle()`, that is a slot and two more crossings
+        web_Element_cls($this->jsHandle(), $name->data(), $name->size(), $on);
+        js::Error $e = guard js::thrown() else {
+            return;
+        };
+        $e->report();
+    }

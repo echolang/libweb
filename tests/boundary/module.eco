@@ -1,0 +1,15 @@
+/*
+ * The boundary, tested for real: built to wasm, loaded by Node, driven from
+ * JS. The native tests run on a fake host and cannot see any of this.
+ *
+ *     ecoweb build && node --expose-gc run.mjs
+ */
+
+#[module: "boundary"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "boundary" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

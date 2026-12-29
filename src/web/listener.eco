@@ -1,0 +1,68 @@
+/**
+ * Event listeners that can be taken off again. `on` answers a `Subscription`,
+ * which does nothing until told to; `listen` answers a `Listener`, the gloo
+ * idea, which removes itself when it dies.
+ */
+
+namespace web;
+
+/**
+ * A handle on one registered listener. Copies refer to the same one.
+ */
+public struct Subscription
+{
+    private js::Value $target;
+    private string $type;
+    private js::Callback $handler;
+    private bool $stopped = false;
+
+    internal constructor(const js::Value& $target, const string& $type, const js::Callback& $handler)
+    {
+        $this->target = $target;
+        $this->type = $type;
+        $this->handler = $handler;
+    }
+
+    /**
+     * Remove the listener and let go of everything it captured. Calling it
+     * again does nothing.
+     */
+    public function stop() : void
+    {
+        if ($this->stopped) {
+            return;
+        }
+        $this->stopped = true;
+        EventTarget($this->target)->removeEventListener($this->type, $this->handler->raw);
+        $this->handler->release();
+        $this->target = js::Value::undefined();
+    }
+}
+
+/**
+ * A listener that goes away with its value. Move-only, so there is exactly one
+ * owner whose death removes it.
+ */
+#[unique]
+public struct Listener
+{
+    private Subscription $subscription;
+
+    internal constructor(Subscription $subscription)
+    {
+        $this->subscription = $subscription;
+    }
+
+    destructor()
+    {
+        $this->subscription->stop();
+    }
+}
+
+internal function subscribe(uint32 $target, const string& $type, function<void(js::Value)> $fn) : Subscription
+{
+    $on = js::Value(retain: $target);
+    $handler = js::handler($fn);
+    EventTarget($on)->addEventListener($type, $handler->raw);
+    return Subscription($on, $type, $handler);
+}

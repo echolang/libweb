@@ -1,0 +1,17 @@
+    /**
+     * The canvas's WebGL2 context, or null when the browser has none.
+     */
+    public const function webgl2() : WebGL2RenderingContext?
+    {
+        js::Value $ctx = $this->getContext('webgl2');
+        return WebGL2RenderingContext::from($ctx);
+    }
+
+    /**
+     * The canvas's 2D context.
+     */
+    public const function context2d() : CanvasRenderingContext2D?
+    {
+        js::Value $ctx = $this->getContext('2d');
+        return CanvasRenderingContext2D::from($ctx);
+    }

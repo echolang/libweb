@@ -1,0 +1,7 @@
+    /**
+     * One inline style property, `$el->css('color', 'red')`.
+     */
+    public const function css(const string& $property, const string& $value) : void
+    {
+        $this->style()->setProperty($property, $value);
+    }

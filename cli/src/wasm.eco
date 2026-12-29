@@ -1,0 +1,146 @@
+/**
+ * Just enough of the wasm binary format to list a module's imports, which
+ * is what tree-shakes the generated `web` glue: only the JS for imports the
+ * linker kept goes into dist.
+ */
+
+namespace ecoweb;
+
+public struct Wasm
+{
+    /**
+     * The names imported from `$from`. Empty when `$bytes` is not wasm.
+     */
+    public static function imports(const string& $bytes, const string& $from) : array<string>
+    {
+        $out = array<string>();
+        if ($bytes->size() < 8 || $bytes->byte(0) != 0 || $bytes->byte(1) != 97) {
+            return $out;
+        }
+        usize $at = 8;
+        while ($at < $bytes->size()) {
+            uint8 $id = $bytes->byte($at);
+            $at = $at + 1;
+            usize $size = Wasm::leb($bytes, $at);
+            usize $end = $at + $size;
+            if ($id != 2) {
+                $at = $end;
+                continue;
+            }
+            usize $count = Wasm::leb($bytes, $at);
+            for (usize $i = 0; $i < $count; $i++) {
+                string $module = Wasm::name($bytes, $at);
+                string $field = Wasm::name($bytes, $at);
+                uint8 $kind = $bytes->byte($at);
+                $at = $at + 1;
+                if ($kind == 0) {
+                    Wasm::leb($bytes, $at);
+                } else if ($kind == 1) {
+                    $at = $at + 1;
+                    Wasm::limits($bytes, $at);
+                } else if ($kind == 2) {
+                    Wasm::limits($bytes, $at);
+                } else if ($kind == 3) {
+                    $at = $at + 2;
+                } else {
+                    $at = $at + 1;
+                    Wasm::leb($bytes, $at);
+                }
+                if ($module == $from) {
+                    $out->push($field);
+                }
+            }
+            return $out;
+        }
+        return $out;
+    }
+
+    /**
+     * `$bytes` without its DWARF, most of what a linked module weighs. The
+     * `name` section stays, it is what makes a trap's stack readable.
+     */
+    public static function strip(const string& $bytes) : string
+    {
+        if ($bytes->size() < 8 || $bytes->byte(0) != 0 || $bytes->byte(1) != 97) {
+            return $bytes->clone();
+        }
+        string $out = $bytes->sub(0, 8);
+        usize $at = 8;
+        while ($at < $bytes->size()) {
+            usize $start = $at;
+            uint8 $id = $bytes->byte($at);
+            $at = $at + 1;
+            usize $size = Wasm::leb($bytes, $at);
+            usize $end = $at + $size;
+            bool $debug = false;
+            if ($id == 0) {
+                usize $peek = $at;
+                $debug = Wasm::name($bytes, $peek)->starts('.debug');
+            }
+            if (!$debug) {
+                $out->append($bytes->sub($start, $end - $start));
+            }
+            $at = $end;
+        }
+        return $out;
+    }
+
+    private static function leb(const string& $bytes, usize& $at) : usize
+    {
+        usize $result = 0;
+        usize $shift = 0;
+        while ($at < $bytes->size()) {
+            uint8 $b = $bytes->byte($at);
+            $at = $at + 1;
+            $result = $result | (($b & 127) as usize << $shift);
+            if (($b & 128) == 0) {
+                return $result;
+            }
+            $shift = $shift + 7;
+        }
+        return $result;
+    }
+
+    private static function name(const string& $bytes, usize& $at) : string
+    {
+        usize $len = Wasm::leb($bytes, $at);
+        string $out = $bytes->sub($at, $len);
+        $at = $at + $len;
+        return $out;
+    }
+
+    private static function limits(const string& $bytes, usize& $at) : void
+    {
+        uint8 $flags = $bytes->byte($at);
+        $at = $at + 1;
+        Wasm::leb($bytes, $at);
+        if (($flags & 1) != 0) {
+            Wasm::leb($bytes, $at);
+        }
+    }
+
+    /**
+     * `web-glue.js` cut down to the imports in `$used`: every line that is
+     * not an import entry stays, an entry stays when its name is used.
+     */
+    public static function shake(const string& $glue, const array<string>& $used) : string
+    {
+        $keep = map<string, bool>();
+        foreach ($used as const &$u) {
+            $keep[$u] = true;
+        }
+        $out = '';
+        foreach (str::split($glue, "\n")->owned() as const &$line) {
+            if ($line->starts('    web_')) {
+                usize $colon = $line->find(':');
+                string $name = $line->sub(4, $colon - 4);
+                if (!$keep->has($name)) {
+                    continue;
+                }
+            }
+            $out->append($line);
+            $out->append("\n");
+        }
+        return $out;
+    }
+}

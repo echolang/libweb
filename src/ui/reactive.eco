@@ -1,0 +1,889 @@
+/**
+ * Fine-grained reactivity, the Solid and Leptos model.
+ *
+ * A `Signal<T>` holds a value, a `Memo<T>` one computed from others, and an
+ * `Effect` is a closure that reads them. Reading subscribes, so when a signal
+ * is `set` exactly the effects that depend on it run again. Nothing diffs a
+ * tree.
+ *
+ * A change travels in two steps. `set` marks what depends on the signal, far
+ * readers only as "maybe". Then each marked effect asks its memos to catch up
+ * before it decides to run, so it never sees half an update, and a memo that
+ * comes out equal stops the change there.
+ *
+ * Ownership decides lifetime. What an effect creates while it runs, effects,
+ * memos, cleanups, rows, belongs to that run and is disposed before the next
+ * one. A `Root` owns what is made outside of any effect. Signals hold their
+ * readers weakly and readers unsubscribe when they die, so nothing piles up.
+ */
+
+namespace ui;
+
+use std::io;
+
+/**
+ * How much a computation knows about its inputs, from best to worst.
+ */
+internal enum Fresh : int32
+{
+    /**
+     * Up to date.
+     */
+    case clean = 0;
+    /**
+     * Something further up changed, a memo in between may absorb it.
+     */
+    case check = 1;
+    /**
+     * An input did change.
+     */
+    case dirty = 2;
+}
+
+/**
+ * One subscription as its source sees it. `$link` is the index of the matching
+ * `Link` in the reader, so either side is removed without a search.
+ */
+internal struct Sub
+{
+    internal weak<Computation> $reader;
+    internal usize $link;
+}
+
+/**
+ * The same subscription as the reader sees it.
+ */
+internal struct Link
+{
+    internal Source $source;
+    internal usize $sub;
+}
+
+/**
+ * Something that can be read and subscribed to, without its value.
+ */
+internal class Source
+{
+    internal array<Sub> $subs = array<Sub>();
+    // the computation behind a memo, null for a signal
+    internal weak<Computation>? $producer = null;
+    // who subscribed last and in which run, so reading twice costs nothing
+    private int32 $lastReader = 0;
+    private int32 $lastRun = 0;
+
+    /**
+     * Subscribe the computation that is running, if one is.
+     */
+    internal function track() : void
+    {
+        Computation $c = guard Runtime::current() else {
+            return;
+        };
+        if (!$c->alive || ($this->lastReader == $c->id && $this->lastRun == $c->runs)) {
+            return;
+        }
+        $this->lastReader = $c->id;
+        $this->lastRun = $c->runs;
+        weak<Computation> $w = &$c;
+        $this->subs->push(Sub($w, $c->links->count()));
+        $c->links->push(Link($this, $this->subs->count() - 1));
+    }
+
+    /**
+     * Drop subscription `$at` by moving the last one into its place.
+     */
+    internal function remove(usize $at) : void
+    {
+        usize $last = $this->subs->count() - 1;
+        if ($at != $last) {
+            Sub $moved = $this->subs[$last];
+            $this->subs[$at] = $moved;
+            Computation? $reader = strong($moved->reader);
+            if ($reader != null) {
+                $r = guard $reader;
+                $r->links[$moved->link]->sub = $at;
+            }
+        }
+        $this->subs->pop();
+    }
+
+    internal function mark(Fresh $state) : void
+    {
+        for (usize $i = 0; $i < $this->subs->count(); $i++) {
+            Computation $c = guard strong($this->subs[$i]->reader) else {
+                continue;
+            };
+            $c->stale($state);
+        }
+    }
+}
+
+/**
+ * The closure behind an effect or a memo, with what it reads and what it owns.
+ */
+internal class Computation
+{
+    internal int32 $id;
+    internal int32 $runs = 0;
+    internal Fresh $state = .dirty;
+    internal bool $alive = true;
+    internal bool $running = false;
+    internal array<Link> $links = array<Link>();
+    // what a memo is read through; an effect never has readers
+    internal Source $out = Source();
+    // everything created during the current run; most runs create nothing, so
+    // it is made when something first asks who the owner is
+    internal Root? $scope = null;
+    // the root this belongs to, null for a memo made outside of any
+    internal weak<Root>? $owner = null;
+    internal bool $effect;
+    // answers whether the value readers see changed
+    private function<bool()> $fn;
+    // runs within one flush, to notice an effect that feeds itself
+    private int32 $flush = 0;
+    private int32 $flushRuns = 0;
+
+    internal constructor(function<bool()> $fn, bool $effect)
+    {
+        $this->fn = $fn;
+        $this->effect = $effect;
+        $this->id = Runtime::id();
+    }
+
+    /**
+     * Wire up the back references, which need a finished object.
+     */
+    internal static function make(function<bool()> $fn, bool $effect) : Computation
+    {
+        $c = Computation($fn, $effect);
+        if (!$effect) {
+            weak<Computation> $w = &$c;
+            $c->out->producer = $w;
+        }
+        return $c;
+    }
+
+    /**
+     * The root that owns what the current run creates.
+     */
+    internal function room() : Root
+    {
+        Root $have = guard $this->scope else {
+            $made = Root();
+            Computation $self = $this;
+            weak<Computation> $w = &$self;
+            $made->host = $w;
+            $made->parent = $this->owner;
+            $this->scope = $made;
+            return $made;
+        };
+        return $have;
+    }
+
+    private function sweep() : void
+    {
+        Root $s = guard $this->scope else {
+            return;
+        };
+        $s->clear();
+    }
+
+    internal function stale(Fresh $state) : void
+    {
+        if (!$this->alive || $state->value() <= $this->state->value()) {
+            return;
+        }
+        bool $first = $this->state == Fresh::clean;
+        $this->state = $state;
+        if (!$first) {
+            return;
+        }
+        if ($this->effect) {
+            Computation $self = $this;
+            Runtime::$now->queue->push($self);
+        } else {
+            $this->out->mark(.check);
+        }
+    }
+
+    /**
+     * Bring this up to date, running it only when an input really changed.
+     */
+    internal function update() : void
+    {
+        if ($this->running || !$this->alive) {
+            return;
+        }
+        if ($this->state == Fresh::check) {
+            for (usize $i = 0; $i < $this->links->count(); $i++) {
+                Source $s = $this->links[$i]->source;
+                Computation $p = guard $s->producer else {
+                    continue;
+                };
+                $p->update();
+                if ($this->state == Fresh::dirty) {
+                    break;
+                }
+            }
+            if ($this->state == Fresh::check) {
+                $this->state = .clean;
+            }
+        }
+        if ($this->state == Fresh::dirty) {
+            $this->run();
+        }
+    }
+
+    private function run() : void
+    {
+        Schedule& $now = Runtime::$now;
+        $this->unlink();
+        $this->sweep();
+        $this->runs = $this->runs + 1;
+        $this->state = .clean;
+        $this->running = true;
+        Computation? $self = $this;
+        $now->stack->push($self);
+        $now->owners->push(Owner(null, $self));
+        // a `set` in here waits until this run is over
+        $now->batching = $now->batching + 1;
+        function<bool()> $fn = $this->fn;
+        bool $changed = $fn();
+        $now->batching = $now->batching - 1;
+        $now->owners->pop();
+        $now->stack->pop();
+        $this->running = false;
+        if (!$this->alive) {
+            // it disposed itself; whatever it made afterwards goes too
+            $this->unlink();
+            $this->sweep();
+        }
+        if ($changed) {
+            $this->out->mark(.dirty);
+        }
+    }
+
+    /**
+     * Whether an effect ran so often in flush `$flush` that it must be
+     * triggering itself.
+     */
+    internal function runaway(int32 $flush) : bool
+    {
+        if ($this->flush != $flush) {
+            $this->flush = $flush;
+            $this->flushRuns = 0;
+        }
+        $this->flushRuns = $this->flushRuns + 1;
+        return $this->flushRuns > 1000;
+    }
+
+    private function unlink() : void
+    {
+        while ($this->links->count() > 0) {
+            Link $l = $this->links->pop();
+            $l->source->remove($l->sub);
+        }
+    }
+
+    internal function dispose() : void
+    {
+        if (!$this->alive) {
+            return;
+        }
+        $this->alive = false;
+        $this->unlink();
+        Root $s = guard $this->scope else {
+            return;
+        };
+        $s->clear();
+        $s->host = null;
+    }
+}
+
+/**
+ * A running effect.
+ */
+public struct Effect
+{
+    private Computation $work;
+
+    internal constructor(Computation $work)
+    {
+        $this->work = $work;
+    }
+
+    /**
+     * Stop for good: clean up, unsubscribe, never run again.
+     */
+    public function dispose() : void
+    {
+        $this->work->dispose();
+        Runtime::$now->detached->forget($this->work);
+    }
+}
+
+/**
+ * What a signal and a memo have in common: a value to read and follow.
+ * Anything that only reads takes one of these, so both can be passed.
+ */
+public interface Readable<T>
+{
+    /**
+     * A copy of the value. Inside an effect or a memo, also a subscription.
+     */
+    function get() : T;
+
+    /**
+     * A copy of the value, without subscribing.
+     */
+    function peek() : T;
+
+    /**
+     * As `get`, lending the value instead of copying it. For arrays and other
+     * values too big to copy just to look at. Use it within the statement: it
+     * is gone once the value changes.
+     */
+    function read() : const T&;
+}
+
+public class Signal<T> : Readable<T>
+{
+    private T $value;
+    internal Source $source = Source();
+
+    public constructor(T $value)
+    {
+        $this->value = $value;
+    }
+
+    /**
+     * The value. Inside an effect or a memo, also a subscription.
+     */
+    public function get() : T
+    {
+        $this->source->track();
+        return $this->value;
+    }
+
+    /**
+     * The value, without subscribing.
+     */
+    public function peek() : T
+    {
+        return $this->value;
+    }
+
+    /**
+     * The value on loan, and a subscription. See `Readable::read`.
+     */
+    public function read() : const T&
+    {
+        $this->source->track();
+        return $this->value;
+    }
+
+    /**
+     * The value on loan, without subscribing.
+     */
+    internal function look() : const T&
+    {
+        return $this->value;
+    }
+
+    /**
+     * Replace the value and rerun what read it, even when it is the same one.
+     */
+    public function set(T $value) : void
+    {
+        $this->value = $value;
+        $this->changed();
+    }
+
+    /**
+     * `set($fn(current))`.
+     */
+    public function update(function<T(T)> $fn) : void
+    {
+        $this->value = $fn($this->value);
+        $this->changed();
+    }
+
+    /**
+     * Change the value in place. For arrays and other values too big to copy
+     * through `update`.
+     */
+    public function mutate(function<void(T&)> $fn) : void
+    {
+        $fn($this->value);
+        $this->changed();
+    }
+
+    private function changed() : void
+    {
+        $this->source->mark(.dirty);
+        Runtime::settle();
+    }
+}
+
+/**
+ * The value slot of a memo, empty until it is first read. An array, because
+ * `T` may itself be nullable.
+ */
+internal class Cell<T>
+{
+    internal array<T> $value;
+
+    internal constructor()
+    {
+        $this->value = array<T>();
+    }
+}
+
+/**
+ * A value computed from signals and other memos. Computed when first read,
+ * and again only when something it read changed.
+ */
+public class Memo<T> : Readable<T>
+{
+    private Cell<T> $cell;
+    private Computation $work;
+
+    internal constructor(Cell<T> $cell, Computation $work)
+    {
+        $this->cell = $cell;
+        $this->work = $work;
+    }
+
+    /**
+     * The value. Inside an effect or a memo, also a subscription.
+     */
+    public function get() : T
+    {
+        return $this->read();
+    }
+
+    /**
+     * The value, without subscribing.
+     */
+    public function peek() : T
+    {
+        $this->refresh();
+        return $this->cell->value[0];
+    }
+
+    /**
+     * The value on loan, and a subscription. See `Readable::read`.
+     */
+    public function read() : const T&
+    {
+        $this->refresh();
+        $this->work->out->track();
+        return $this->cell->value[0];
+    }
+
+    private function refresh() : void
+    {
+        $this->work->update();
+        Runtime::settle();
+        if ($this->cell->value->empty()) {
+            die('ui::Memo: read by its own computation, or first read after its owner was disposed');
+        }
+    }
+}
+
+/**
+ * Owns effects, memos, cleanups and further roots. Disposing it disposes all
+ * of them.
+ */
+public class Root
+{
+    private array<Computation> $work = array<Computation>();
+    internal array<Root> $children = array<Root>();
+    private array<function<void()>> $cleanups = array<function<void()>>();
+    // the root above, if any, and this root's index in it
+    internal weak<Root>? $parent = null;
+    private usize $at = 0;
+    // the computation whose run this is the scope of, if any
+    internal weak<Computation>? $host = null;
+
+    internal function own(Computation $c) : void
+    {
+        Root $self = $this;
+        weak<Root> $w = &$self;
+        $c->owner = $w;
+        $this->work->push($c);
+    }
+
+    internal function forget(const Computation& $c) : void
+    {
+        for (usize $i = 0; $i < $this->work->count(); $i++) {
+            if ($this->work[$i]->id == $c->id) {
+                $this->work->remove($i);
+                return;
+            }
+        }
+    }
+
+    /**
+     * A new root that lives at most as long as this one.
+     */
+    internal function child() : Root
+    {
+        $r = Root();
+        Root $self = $this;
+        weak<Root> $w = &$self;
+        $r->parent = $w;
+        $r->at = $this->children->count();
+        $this->children->push($r);
+        return $r;
+    }
+
+    internal function clean(function<void()> $fn) : void
+    {
+        $this->cleanups->push($fn);
+    }
+
+    /**
+     * Whether an effect or memo this root sits in is not up to date.
+     */
+    internal function overdue() : bool
+    {
+        Root $r = $this;
+        while (true) {
+            Computation? $c = strong($r->host);
+            if ($c != null) {
+                $host = guard $c;
+                if ($host->state != Fresh::clean) {
+                    return true;
+                }
+            }
+            Root $up = guard $r->parent else {
+                return false;
+            };
+            $r = $up;
+        }
+        return false;
+    }
+
+    /**
+     * Effects and memos this root sits in, innermost first.
+     */
+    internal function hosts() : array<Computation>
+    {
+        $out = array<Computation>();
+        Root $r = $this;
+        while (true) {
+            Computation? $c = strong($r->host);
+            if ($c != null) {
+                $host = guard $c;
+                $out->push($host);
+            }
+            Root $up = guard $r->parent else {
+                return $out;
+            };
+            $r = $up;
+        }
+        return $out;
+    }
+
+    /**
+     * Dispose what is in here and stay usable: the scope of an effect between
+     * two runs. Newest first, cleanups last.
+     */
+    internal function clear() : void
+    {
+        while ($this->children->count() > 0) {
+            Root $r = $this->children->pop();
+            $r->parent = null;
+            $r->clear();
+        }
+        while ($this->work->count() > 0) {
+            Computation $c = $this->work->pop();
+            $c->dispose();
+        }
+        while ($this->cleanups->count() > 0) {
+            function<void()> $fn = $this->cleanups->pop();
+            ui::untracked($fn);
+        }
+    }
+
+    /**
+     * Dispose everything made under this root, and leave the root above.
+     */
+    public function dispose() : void
+    {
+        Root? $up = strong($this->parent);
+        $this->parent = null;
+        if ($up != null) {
+            Root $p = guard $up;
+            $p->release($this->at);
+        }
+        $this->clear();
+    }
+
+    private function release(usize $at) : void
+    {
+        usize $last = $this->children->count() - 1;
+        if ($at != $last) {
+            Root $moved = $this->children[$last];
+            $moved->at = $at;
+            $this->children[$at] = $moved;
+        }
+        $this->children->pop();
+    }
+}
+
+/**
+ * Who owns what is created now: a root, or the run of a computation, whose
+ * root is only made when it is needed.
+ */
+internal struct Owner
+{
+    internal Root? $root;
+    internal Computation? $run;
+}
+
+/**
+ * What is running and what is due. One object, because every use of a static
+ * first asks whether it is initialized: a function borrows this once and asks
+ * once.
+ */
+internal class Schedule
+{
+    internal array<Computation?> $stack = array<Computation?>();
+    internal array<Owner> $owners = array<Owner>();
+    internal array<Computation> $queue = array<Computation>();
+    // effects made outside of any root; they live until disposed by hand
+    internal Root $detached = Root();
+    internal int32 $batching = 0;
+    internal bool $flushing = false;
+    internal int32 $next = 0;
+    internal int32 $flushes = 0;
+
+    internal constructor()
+    {
+    }
+}
+
+internal struct Runtime
+{
+    internal static Schedule $now = Schedule();
+
+    internal static function id() : int32
+    {
+        Schedule& $now = Runtime::$now;
+        $now->next = $now->next + 1;
+        return $now->next;
+    }
+
+    internal static function current() : Computation?
+    {
+        Schedule& $now = Runtime::$now;
+        if ($now->stack->count() == 0) {
+            return null;
+        }
+        return $now->stack[$now->stack->count() - 1];
+    }
+
+    /**
+     * Whether something will dispose what is created now.
+     */
+    internal static function owned() : bool
+    {
+        return Runtime::$now->owners->count() > 0;
+    }
+
+    internal static function owner() : Root
+    {
+        Schedule& $now = Runtime::$now;
+        if ($now->owners->count() == 0) {
+            return $now->detached;
+        }
+        Owner $top = $now->owners[$now->owners->count() - 1];
+        Computation $run = guard $top->run else {
+            return $top->root ?? $now->detached;
+        };
+        return $run->room();
+    }
+
+    /**
+     * Run what is queued, unless a batch or a flush is under way and will.
+     */
+    internal static function settle() : void
+    {
+        Schedule& $now = Runtime::$now;
+        if ($now->batching > 0 || $now->flushing || $now->queue->count() == 0) {
+            return;
+        }
+        $now->flushing = true;
+        $now->flushes = $now->flushes + 1;
+        usize $at = 0;
+        while ($at < $now->queue->count()) {
+            Computation $e = $now->queue[$at];
+            $at = $at + 1;
+            if (!$e->alive) {
+                continue;
+            }
+            // an outer effect that is due would dispose this one, so it goes
+            // first
+            Root? $owner = strong($e->owner);
+            if ($owner != null) {
+                Root $o = guard $owner;
+                if ($o->overdue()) {
+                    array<Computation> $hosts = $o->hosts();
+                    for (usize $i = $hosts->count(); $i > 0; $i--) {
+                        $hosts[$i - 1]->update();
+                    }
+                }
+            }
+            if (!$e->alive || $e->state == Fresh::clean) {
+                continue;
+            }
+            if ($e->runaway($now->flushes)) {
+                io::eprintln('ui: an effect ran 1000 times without settling, it probably sets a signal it reads; stopped it for now');
+                $e->state = .clean;
+                continue;
+            }
+            $e->update();
+        }
+        $now->queue->clear();
+        $now->flushing = false;
+    }
+}
+
+/**
+ * A new signal holding `$value`.
+ */
+public function signal<T>(T $value) : Signal<T>
+{
+    return Signal<T>($value);
+}
+
+/**
+ * Run `$fn` now and again whenever something it read changes. Owned by the
+ * effect or root it is created in; outside of both it runs until disposed.
+ */
+public function effect(function<void()> $fn) : Effect
+{
+    return Effect(react(function() : bool {
+        $fn();
+        return false;
+    }));
+}
+
+/**
+ * An effect from the closure a computation runs, for bindings, which answer
+ * the `false` themselves and save the closure around theirs.
+ */
+internal function react(function<bool()> $fn) : Computation
+{
+    $c = Computation::make($fn, true);
+    Runtime::owner()->own($c);
+    $c->update();
+    Runtime::settle();
+    return $c;
+}
+
+/**
+ * A value that is `$fn()`, recomputed when what `$fn` reads changes. Readers
+ * rerun only when the result is a different one by `==`.
+ */
+public function memo<T>(function<T()> $fn) : Memo<T>
+{
+    return remember<T>($fn, function(const T& $a, const T& $b) : bool {
+        return $a == $b;
+    });
+}
+
+/**
+ * As above for a type without `==`, or with a cheaper test for "nothing
+ * changed".
+ */
+public function memo<T>(function<T()> $fn, same: function<bool(T, T)> $same) : Memo<T>
+{
+    return remember<T>($fn, function(const T& $a, const T& $b) : bool {
+        return $same($a, $b);
+    });
+}
+
+internal function remember<T>(function<T()> $fn, function<bool(const T&, const T&)> $same) : Memo<T>
+{
+    $cell = Cell<T>();
+    $c = Computation::make(function() : bool {
+        T $next = $fn();
+        if ($cell->value->empty()) {
+            $cell->value->push(mv $next);
+            return true;
+        }
+        if ($same($cell->value[0], $next)) {
+            return false;
+        }
+        $cell->value[0] = mv $next;
+        return true;
+    }, false);
+    if (Runtime::owned()) {
+        Runtime::owner()->own($c);
+    }
+    return Memo<T>($cell, $c);
+}
+
+/**
+ * `$fn()` without subscribing the current effect to anything it reads.
+ */
+public function untrack<T>(function<T()> $fn) : T
+{
+    Schedule& $now = Runtime::$now;
+    Computation? $none = null;
+    $now->stack->push($none);
+    T $out = $fn();
+    $now->stack->pop();
+    return $out;
+}
+
+internal function untracked(function<void()> $fn) : void
+{
+    Schedule& $now = Runtime::$now;
+    Computation? $none = null;
+    $now->stack->push($none);
+    $fn();
+    $now->stack->pop();
+}
+
+/**
+ * Set several signals, rerun dependent effects once at the end.
+ */
+public function batch(function<void()> $fn) : void
+{
+    Schedule& $now = Runtime::$now;
+    $now->batching = $now->batching + 1;
+    $fn();
+    $now->batching = $now->batching - 1;
+    Runtime::settle();
+}
+
+/**
+ * Run `$fn` with a fresh root as owner, and hand back the root.
+ */
+public function root(function<void()> $fn) : Root
+{
+    Schedule& $now = Runtime::$now;
+    $r = Root();
+    if (Runtime::owned()) {
+        $r = Runtime::owner()->child();
+    }
+    $now->owners->push(Owner($r, null));
+    ui::untracked($fn);
+    $now->owners->pop();
+    return $r;
+}
+
+/**
+ * Run `$fn` when the current root is disposed, or before the current effect
+ * runs again. Outside of both there is no such moment and `$fn` never runs.
+ */
+public function cleanup(function<void()> $fn) : void
+{
+    if (Runtime::owned()) {
+        Runtime::owner()->clean($fn);
+    }
+}

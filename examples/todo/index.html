@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>libweb todo</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 3rem auto; max-width: 28rem; }
+    input { font: inherit; width: 100%; padding: .4rem .6rem; box-sizing: border-box; }
+    ul { list-style: none; padding: 0; }
+    li { display: flex; justify-content: space-between; padding: .3rem 0; border-bottom: 1px solid #eee; }
+    li span { cursor: pointer; }
+    li.done span { text-decoration: line-through; color: #999; }
+    button { border: 0; background: none; font-size: 1.1rem; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <input id="new" placeholder="What needs doing? Enter adds it" autofocus>
+  <ul id="items"></ul>
+  <p id="left"></p>
+  <script type="module">
+    import init, { remaining } from './dist/todo.js';
+    window.echo = await init();
+    window.remaining = remaining;
+  </script>
+</body>
+</html>

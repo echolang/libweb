@@ -1,0 +1,13 @@
+/*
+ * A todo list: typed events, element building, localStorage, and an
+ * exported query the page's own JS calls.
+ */
+
+#[module: "todo"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "todo" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

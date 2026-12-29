@@ -1,0 +1,41 @@
+test wire_round_trips_scalars
+{
+    js::Wire::clear();
+    js::Wire::put(-7 as int32);
+    js::Wire::put(3.5);
+    js::Wire::put(flag: true);
+    js::Wire::put(-2 as int64);
+    js::Wire::put(250 as uint8);
+    js::Wire::put(1.25f);
+    js::Wire::begin(js::Wire::length());
+    assert(js::Wire::i32() == -7);
+    assert(js::Wire::f64() == 3.5);
+    assert(js::Wire::flag());
+    assert(js::Wire::i64() == -2);
+    assert(js::Wire::u8() == 250);
+    assert(js::Wire::f32() == 1.25f);
+}
+
+test wire_round_trips_text
+{
+    js::Wire::clear();
+    js::Wire::put('grüezi mitenand, this is longer than fifteen bytes');
+    js::Wire::put('');
+    js::Wire::begin(js::Wire::length());
+    assert(js::Wire::text() == 'grüezi mitenand, this is longer than fifteen bytes');
+    assert(js::Wire::text() == '');
+}
+
+test wire_pins_values_until_cleared
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLive();
+    {
+        $v = js::Value('pinned');
+        js::Wire::clear();
+        js::Wire::put($v);
+    }
+    assert(js::jsLive() == $before + 1);
+    js::Wire::clear();
+    assert(js::jsLive() == $before);
+}

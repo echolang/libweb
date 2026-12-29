@@ -1,0 +1,92 @@
+/**
+ * What `runtime/runtime.js` calls back into. These ride along with every app
+ * that depends on libweb, because a dependency's `#[export]` is kept.
+ */
+
+namespace js;
+
+/**
+ * Room for `$size` bytes JS is about to write, a string on its way in.
+ */
+#[export: "__js_alloc"]
+public function jsAlloc(usize $size) : ptr<uint8>
+{
+    if ($size == 0) {
+        return mem::alloc<uint8>(1);
+    }
+    return mem::alloc<uint8>($size);
+}
+
+#[export: "__js_free"]
+public function jsFree(ptr<uint8> $bytes) : void
+{
+    mem::free($bytes:$);
+}
+
+/**
+ * JS called the function a `Callback` made for `$slot`. `$frame` names this
+ * call, for the arguments and the result.
+ */
+#[export: "__js_call"]
+public function jsCall(uint32 $slot, uint32 $generation, uint32 $frame, uint32 $argc) : void
+{
+    Callbacks::invoke($slot, $generation, $frame, $argc);
+}
+
+/**
+ * The JS function for `$slot` was collected. Nothing when its closure was
+ * released before.
+ */
+#[export: "__js_drop_callback"]
+public function jsDropCallback(uint32 $slot, uint32 $generation) : void
+{
+    Callbacks::drop($slot, $generation);
+}
+
+/**
+ * Heap slots Echo still holds, the fixed ones not counted. A leak check reads
+ * it before and after.
+ */
+#[export: "__js_live"]
+public function jsLive() : uint32
+{
+    return Heap::live();
+}
+
+/**
+ * Callback closures still registered.
+ */
+#[export: "__js_live_callbacks"]
+public function jsLiveCallbacks() : uint32
+{
+    return Callbacks::$live;
+}
+
+/**
+ * The wire buffer, with room for at least `$size` bytes. See `Wire`.
+ */
+#[export: "__js_wire"]
+public function jsWire(usize $size) : ptr<uint8>
+{
+    return Wire::reserve($size);
+}
+
+/**
+ * A fresh slot for a JS value on its way in through the wire. Its one count
+ * belongs to whoever reads it with `Wire::value`.
+ */
+#[export: "__js_slot"]
+public function jsSlot() : uint32
+{
+    return Heap::alloc();
+}
+
+/**
+ * The fallible import that is running threw. `thrown` looks here before it
+ * asks JS for the exception.
+ */
+#[export: "__js_fail"]
+public function jsFail() : void
+{
+    Failed::$now = true;
+}

@@ -1,0 +1,202 @@
+internal class Seen
+{
+    public string $text = '';
+    public int32 $calls = 0;
+}
+
+test callback_runs_with_its_arguments
+{
+    js::FakeHost::reset();
+    $seen = Seen();
+    js::Value $fn = js::callback(function(js::Args $args) : js::Value {
+        $seen->calls = $seen->calls + 1;
+        $seen->text = $args->at(0)->asStr() ?? '';
+        return js::Value('done');
+    });
+    $args = array<js::Value>();
+    $args->push(js::Value('hi'));
+    string $back = guard js::FakeHost::fire($fn->slot(), $args) else {
+        die('not a callback');
+    };
+    assert($seen->calls == 1);
+    assert($seen->text == 'hi');
+    assert($back == 'done');
+}
+
+test missing_arguments_read_as_undefined
+{
+    js::FakeHost::reset();
+    $seen = Seen();
+    js::Value $fn = js::callback(function(js::Args $args) : js::Value {
+        $seen->calls = $args->count() as int32;
+        if ($args->at(3)->kind() == js::Kind::undefined) {
+            $seen->text = 'undefined';
+        }
+        return .undefined();
+    });
+    $none = array<js::Value>();
+    js::FakeHost::fire($fn->slot(), $none);
+    assert($seen->calls == 0);
+    assert($seen->text == 'undefined');
+}
+
+test collected_callback_releases_its_closure
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLiveCallbacks();
+    js::Value $fn = js::callback(function(js::Args $args) : js::Value {
+        return .undefined();
+    });
+    assert(js::jsLiveCallbacks() == $before + 1);
+    js::Ticket $t = js::FakeHost::$callbacks[$fn->slot()];
+    js::jsDropCallback($t->slot, $t->generation);
+    assert(js::jsLiveCallbacks() == $before);
+}
+
+/**
+ * Something whose death a test can see.
+ */
+internal class Canary
+{
+    public Seen $seen;
+
+    public constructor(Seen $seen)
+    {
+        $this->seen = $seen;
+    }
+
+    destructor()
+    {
+        $this->seen->text = 'freed';
+    }
+}
+
+/**
+ * A callback that counts its calls and holds a canary.
+ */
+internal function counting(Seen $seen, bool $once) : js::Callback
+{
+    $canary = Canary($seen);
+    return js::Callback(function(js::Args $args) : js::Value {
+        $canary->seen->calls = $canary->seen->calls + 1;
+        return js::Value('ran');
+    }, $once);
+}
+
+test release_frees_what_the_closure_captured
+{
+    js::FakeHost::reset();
+    $none = array<js::Value>();
+    uint32 $before = js::jsLiveCallbacks();
+    $seen = Seen();
+    $cb = counting($seen, false);
+    js::FakeHost::fire($cb->raw->slot(), $none);
+    assert($seen->calls == 1 && $seen->text == '');
+    $cb->release();
+    assert($seen->text == 'freed');
+    assert(js::jsLiveCallbacks() == $before);
+    // JS still has the function
+    assert((js::FakeHost::fire($cb->raw->slot(), $none) ?? '') == '#0');
+    assert($seen->calls == 1);
+}
+
+test an_old_function_cannot_reach_a_reused_slot
+{
+    js::FakeHost::reset();
+    $none = array<js::Value>();
+    $first = Seen();
+    $second = Seen();
+    $old = counting($first, false);
+    $old->release();
+    uint32 $before = js::jsLiveCallbacks();
+    $new = counting($second, false);
+    assert($new->ticket->slot == $old->ticket->slot);
+    js::FakeHost::fire($old->raw->slot(), $none);
+    // released again, and once more by the finalizer
+    $old->release();
+    js::jsDropCallback($old->ticket->slot, $old->ticket->generation);
+    assert(js::jsLiveCallbacks() == $before + 1);
+    assert($second->calls == 0 && $second->text == '');
+    js::FakeHost::fire($new->raw->slot(), $none);
+    assert($second->calls == 1);
+    $new->release();
+}
+
+test once_runs_once
+{
+    js::FakeHost::reset();
+    $none = array<js::Value>();
+    $seen = Seen();
+    $cb = counting($seen, true);
+    assert((js::FakeHost::fire($cb->raw->slot(), $none) ?? '') == 'ran');
+    assert($seen->text == 'freed');
+    js::FakeHost::fire($cb->raw->slot(), $none);
+    assert($seen->calls == 1);
+}
+
+internal class SelfHeld
+{
+    public js::Callback? $callback = null;
+}
+
+test a_callback_can_release_itself
+{
+    js::FakeHost::reset();
+    $none = array<js::Value>();
+    uint32 $before = js::jsLiveCallbacks();
+    $holder = SelfHeld();
+    $seen = Seen();
+    $canary = Canary($seen);
+    $cb = js::Callback(function(js::Args $args) : js::Value {
+        $holder->callback?->release();
+        // everything captured has to be there still
+        $canary->seen->calls = $canary->seen->calls + 1;
+        return js::Value('alive');
+    });
+    $holder->callback = $cb;
+    assert((js::FakeHost::fire($cb->raw->slot(), $none) ?? '') == 'alive');
+    assert($seen->calls == 1);
+    assert(js::jsLiveCallbacks() == $before);
+    $holder->callback = null;
+}
+
+test arguments_belong_to_their_own_call
+{
+    js::FakeHost::reset();
+    $seen = Seen();
+    $outer = js::Callback(function(js::Args $a) : js::Value {
+        $inner = js::Callback(function(js::Args $b) : js::Value {
+            $mine = $b->at(0)->asStr() ?? '';
+            $theirs = $a->at(0)->asStr() ?? '';
+            $seen->text = "{$mine} {$theirs}";
+            return .undefined();
+        });
+        array<js::Value> $xs = [js::Value('inner')];
+        js::FakeHost::fire($inner->raw->slot(), $xs);
+        $inner->release();
+        return $a->at(0);
+    });
+    array<js::Value> $xs = [js::Value('outer')];
+    $back = js::FakeHost::fire($outer->raw->slot(), $xs) ?? '';
+    assert($seen->text == 'inner outer');
+    assert($back == 'outer');
+    $outer->release();
+}
+
+test a_settled_promise_frees_both_branches
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLiveCallbacks();
+    $seen = Seen();
+    js::Promise(js::Value::object())->then(function(js::Value $v) : void {
+        $seen->text = $v->text();
+    }, fail: function(js::Error $e) : void {
+        $seen->text = 'failed';
+    });
+    assert(js::jsLiveCallbacks() == $before + 2);
+    uint32 $ok = js::FakeHost::$lastArgs[0];
+    array<js::Value> $value = [js::Value('done')];
+    js::FakeHost::fire($ok, $value);
+    assert($seen->text == 'done');
+    assert(js::jsLiveCallbacks() == $before);
+}

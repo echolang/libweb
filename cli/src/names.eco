@@ -1,0 +1,214 @@
+/**
+ * Name helpers shared by the Echo and the JS emitters.
+ */
+
+namespace ecoweb;
+
+public struct Names
+{
+    /**
+     * `geo::Vec2` becomes `geo_Vec2`, safe in an identifier.
+     */
+    public static function flat(const string& $qualified) : string
+    {
+        $out = '';
+        usize $i = 0;
+        while ($i < $qualified->size()) {
+            uint8 $b = $qualified->byte($i);
+            if ($b == 58) {
+                $out->push(95);
+                $i = $i + 2;
+                continue;
+            }
+            if (Names::word($b)) {
+                $out->push($b);
+            } else {
+                $out->push(95);
+            }
+            $i = $i + 1;
+        }
+        return $out;
+    }
+
+    /**
+     * The short wire name of a primitive, the method on `js::Wire` and on
+     * the JS reader and writer.
+     */
+    public static function prim(const string& $name) : string
+    {
+        if ($name == 'int8') { return 'i8'; }
+        if ($name == 'int16') { return 'i16'; }
+        if ($name == 'int32') { return 'i32'; }
+        if ($name == 'int64') { return 'i64'; }
+        if ($name == 'uint8') { return 'u8'; }
+        if ($name == 'uint16') { return 'u16'; }
+        if ($name == 'uint32') { return 'u32'; }
+        if ($name == 'uint64') { return 'u64'; }
+        if ($name == 'float32') { return 'f32'; }
+        if ($name == 'float64') { return 'f64'; }
+        if ($name == 'bool') { return 'bool'; }
+        if ($name == 'usize') { return 'size'; }
+        return $name;
+    }
+
+    /**
+     * A parameter name JS will accept, `default` becomes `default_`. Names the
+     * glue makes up start with `$`, which no Echo name can.
+     */
+    public static function js(const string& $name) : string
+    {
+        if (Names::reserved($name)) {
+            return "{$name}_";
+        }
+        return $name;
+    }
+
+    private static function reserved(const string& $name) : bool
+    {
+        array<string> $words = [
+            'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
+            'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for',
+            'function', 'if', 'import', 'in', 'instanceof', 'new', 'null', 'return', 'super',
+            'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with',
+            'yield', 'let', 'static', 'await', 'arguments', 'eval', 'implements', 'interface',
+            'package', 'private', 'protected', 'public', 'undefined', 'BigInt'
+        ];
+        foreach ($words as const &$word) {
+            if ($word == $name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the generated module can have a top level `$name`: not a
+     * keyword, and not a global or export the module itself uses.
+     */
+    public static function declarable(const string& $name) : bool
+    {
+        array<string> $taken = [
+            'EchoError', 'EchoPanic', 'FinalizationRegistry', 'Map', 'Object', 'Symbol', 'TypeError', 'URL', 'WeakRef'
+        ];
+        foreach ($taken as const &$word) {
+            if ($word == $name) {
+                return false;
+            }
+        }
+        if (Names::reserved($name) || $name->empty()) {
+            return false;
+        }
+        for (usize $i = 0; $i < $name->size(); $i++) {
+            if (!Names::word($name->byte($i))) {
+                return false;
+            }
+        }
+        uint8 $first = $name->byte(0);
+        return $first < 48 || $first > 57;
+    }
+
+    /**
+     * An Echo identifier made from any text, `my-app` becomes `my_app`.
+     */
+    public static function identifier(const string& $text) : string
+    {
+        $out = '';
+        for (usize $i = 0; $i < $text->size(); $i++) {
+            uint8 $b = $text->byte($i);
+            if ($i == 0 && $b >= 48 && $b <= 57) {
+                $out->push(95);
+            }
+            if (Names::word($b)) {
+                $out->push($b);
+            } else {
+                $out->push(95);
+            }
+        }
+        return $out;
+    }
+
+    private static function word(uint8 $b) : bool
+    {
+        return ($b >= 48 && $b <= 57) || ($b >= 65 && $b <= 90) || ($b >= 97 && $b <= 122) || $b == 95;
+    }
+}
+
+/**
+ * An indented text builder. Echo output indents by four, JS by two.
+ */
+public class Code
+{
+    public string $text = '';
+    public string $unit = '    ';
+    private int32 $depth = 0;
+
+    public function line(const string& $s) : void
+    {
+        if (!$s->empty()) {
+            for (int32 $i = 0; $i < $this->depth; $i++) {
+                $this->text->append($this->unit);
+            }
+            $this->text->append($s);
+        }
+        $this->text->append("\n");
+    }
+
+    /**
+     * A docblock as echoc reports it, line by line. Nothing when empty.
+     */
+    public function doc(const string& $doc) : void
+    {
+        if ($doc->empty()) {
+            return;
+        }
+        foreach (str::split($doc, "\n")->owned() as const &$line) {
+            string $trimmed = str::trim($line);
+            if ($trimmed->starts('*')) {
+                $trimmed = " {$trimmed}";
+            }
+            $this->line($trimmed);
+        }
+    }
+
+    /**
+     * Write `$s`, then indent what follows. For a line ending in `{`.
+     */
+    public function open(const string& $s) : void
+    {
+        $this->line($s);
+        $this->depth = $this->depth + 1;
+    }
+
+    /**
+     * Unindent, then write `$s`. For the matching `}`.
+     */
+    public function close(const string& $s) : void
+    {
+        $this->depth = $this->depth - 1;
+        $this->line($s);
+    }
+
+    /**
+     * Indent without writing anything.
+     */
+    public function indent() : void
+    {
+        $this->depth = $this->depth + 1;
+    }
+
+    /**
+     * Unindent without writing anything.
+     */
+    public function dedent() : void
+    {
+        $this->depth = $this->depth - 1;
+    }
+
+    /**
+     * Append a block another builder made, at this depth.
+     */
+    public function splice(const string& $block) : void
+    {
+        $this->text->append($block);
+    }
+}

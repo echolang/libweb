@@ -1,0 +1,98 @@
+/**
+ * The generator's command line. Run from libweb/gen.
+ */
+
+use std::env;
+use std::io;
+
+bool $check = false;
+foreach (env::argv() as const &$a) {
+    if ($a == '--check') {
+        $check = true;
+    }
+}
+
+$reg = webidl::Registry();
+bool $broken = false;
+foreach (webidl::Select::files() as const &$f) {
+    string $src = guard std::fs::readfile("../idl/{$f}.idl") else ($e) {
+        die("cannot read ../idl/{$f}.idl: {$e->message()}");
+    };
+    $p = webidl::Parser($src);
+    array<webidl::Definition> $defs = $p->definitions();
+    foreach ($p->problems as const &$problem) {
+        io::eprintln("{$f}.idl {$problem}");
+        $broken = true;
+    }
+    $reg->add($defs);
+}
+$reg->finish();
+
+$extensions = map<string, string>();
+std::fs::dir $extend = guard std::fs::opendir('extend') else ($e) {
+    die("cannot list extend/: {$e->message()}");
+};
+foreach ($extend as const &$entry) {
+    string $name = $entry->name();
+    if ($name->ends('.eco')) {
+        string $text = guard std::fs::readfile($entry->path()) else ($e) {
+            die("cannot read {$entry->path()}");
+        };
+        $extensions[$name->sub(0, $name->size() - 4)] = $text;
+    }
+}
+
+$emit = webidl::Emitter($reg, webidl::Select::dom(), $extensions, webidl::Select::fallible());
+$emit->run();
+foreach ($emit->skipped as const &$s) {
+    io::eprintln("skipped {$s}");
+    $broken = true;
+}
+if ($broken) {
+    // half an IDL file would quietly bind half an interface
+    die('nothing written: fix the IDL or gen/src/select.eco first');
+}
+
+int32 $stale = 0;
+foreach ($emit->files->keys() as const &$path) {
+    string $want = $emit->files[$path];
+    $target = "../{$path}";
+    string $have = std::fs::readfile($target)->or('');
+    if ($have == $want) {
+        continue;
+    }
+    $stale = $stale + 1;
+    if ($check) {
+        io::eprintln("stale: {$path}");
+    } else {
+        guard std::fs::writefile($target, $want) else ($e) {
+            die("cannot write {$target}: {$e->message()}");
+        };
+    }
+}
+
+// `src/web/api/*.eco` is compiled by pattern, so a file whose interface left
+// the selection would live on
+std::fs::dir $api = guard std::fs::opendir('../src/web/api');
+$orphans = array<string>();
+foreach ($api as const &$entry) {
+    string $name = $entry->name();
+    if ($name->ends('.eco') && !$emit->files->has("src/web/api/{$name}")) {
+        $orphans->push($name);
+    }
+}
+foreach ($orphans as const &$name) {
+    $stale = $stale + 1;
+    if ($check) {
+        io::eprintln("orphan: src/web/api/{$name}");
+    } else {
+        $file = std::fs::path("../src/web/api/{$name}");
+        guard std::fs::remove($file) else ($e) {
+            die("cannot remove {$file}: {$e->message()}");
+        };
+    }
+}
+if ($check && $stale > 0) {
+    env::exit(1);
+}
+io::println("libweb generate: {$emit->files->count()} files, {$stale} changed");

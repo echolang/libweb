@@ -1,0 +1,123 @@
+/**
+ * ecoweb, the command line.
+ */
+
+use std::env;
+use std::io;
+
+internal function usage() : void
+{
+    io::println('usage: ecoweb <command> [options]');
+    io::println('');
+    io::println('  new <name>       a fresh browser app in ./<name>');
+    io::println('  build            bindgen, wasm, then dist/<name>.js, .d.ts and .wasm');
+    io::println('  bindgen          only regenerate .web/bindings.eco');
+    io::println('  dev              build, serve on --port (8000), rebuild and reload on save');
+    io::println('');
+    io::println('  --echoc <path>   the compiler, default $ECHOC or echoc on PATH');
+    io::println('  --out <dir>      where build writes, default #[ecoweb::out:] or dist');
+    io::println('  --debug          keep asserts and runtime checks in the wasm');
+    io::println('  --libweb <path>  for new: a libweb checkout to depend on instead of the epm package');
+}
+
+internal function bindgen(ecoweb::Builder $builder) : status<ecoweb::Failure>
+{
+    try $builder->manifest();
+    try $builder->bindgen();
+    return .ok;
+}
+
+internal function dev(ecoweb::Builder $builder, int32 $port) : status<ecoweb::Failure>
+{
+    $builder->debug = true;
+    try $builder->manifest();
+    return ecoweb::Dev::run($builder, $port);
+}
+
+internal function create(const string& $name, const string& $libweb) : status<ecoweb::Failure>
+{
+    try ecoweb::Scaffold::create($name, $libweb);
+    io::println("ecoweb: created {$name}/, now:");
+    io::println("  cd {$name}");
+    if ($libweb->empty()) {
+        io::println('  epm add echolang/libweb --git https://github.com/echolang/libweb');
+    }
+    io::println('  ecoweb dev');
+    return .ok;
+}
+
+array<string> $argv = env::argv();
+string $command = 'help';
+$positional = array<string>();
+$builder = ecoweb::Builder();
+$builder->echoc = string::from(env::var('ECHOC', 'echoc'));
+int32 $port = 8000;
+string $libweb = '';
+
+usize $i = 1;
+while ($i < $argv->count()) {
+    string $a = $argv[$i];
+    bool $hasNext = $i + 1 < $argv->count();
+    if ($a == '--echoc' && $hasNext) {
+        $builder->echoc = $argv[$i + 1];
+        $i = $i + 2;
+        continue;
+    }
+    if ($a == '--out' && $hasNext) {
+        $builder->out = $argv[$i + 1];
+        $i = $i + 2;
+        continue;
+    }
+    if ($a == '--port' && $hasNext) {
+        $port = (str::int($argv[$i + 1]) ?? 8000) as int32;
+        $i = $i + 2;
+        continue;
+    }
+    if ($a == '--libweb' && $hasNext) {
+        $libweb = $argv[$i + 1];
+        $i = $i + 2;
+        continue;
+    }
+    if ($a == '--debug') {
+        $builder->debug = true;
+        $i = $i + 1;
+        continue;
+    }
+    if ($command == 'help' && $positional->count() == 0 && !$a->starts('-')) {
+        $command = $a;
+    } else {
+        $positional->push($a);
+    }
+    $i = $i + 1;
+}
+
+status<ecoweb::Failure> $done = .ok;
+if ($command == 'build') {
+    $done = $builder->build();
+} else if ($command == 'bindgen') {
+    $done = bindgen($builder);
+} else if ($command == 'dev') {
+    $done = dev($builder, $port);
+} else if ($command == 'new') {
+    if ($positional->count() != 1) {
+        io::eprintln('usage: ecoweb new <name>');
+        env::exit(1);
+    }
+    if ($libweb->empty()) {
+        // built in place, the binary is <libweb>/cli/ecobuild/ecoweb; an
+        // installed one has no checkout around it
+        std::fs::path $exe = guard env::exe();
+        string $root = $exe->dirname()->dirname()->dirname()->string();
+        if (ecoweb::Sys::isFile("{$root}/runtime/runtime.js")) {
+            $libweb = $root;
+        }
+    }
+    $done = create($positional[0], $libweb);
+} else {
+    usage();
+}
+
+guard $done else ($e) {
+    io::eprintln("ecoweb: {$e->message()}");
+    env::exit(1);
+}

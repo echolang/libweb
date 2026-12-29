@@ -1,0 +1,23 @@
+/*
+ * ecoweb - build an Echo module for the browser.
+ *
+ * Reads `#[web::export]` and friends through `echoc -p decls`, writes the
+ * Echo shims into the module's `.web/`, builds the wasm, then writes the JS
+ * glue and the `.d.ts` next to it. A module of its own, like libglfw's
+ * generator, so a broken libweb checkout cannot stop the tool that fixes it.
+ */
+
+#[module: "ecoweb"]
+#[version: "0.1.0"] // x-release-please-version
+#[epm::echoc: ">=0.19.0"]
+#[requires: "echolang/libjson" { version: "^0.3", source: git "https://github.com/echolang/libjson" }]
+#[requires: "echolang/libhttp" { version: "^0.3", source: git "https://github.com/echolang/libhttp" }]
+#[sources: "src/*.eco"]
+
+#[target: exe { name: "ecoweb", entry: "main.eco" }] {
+    #[sources: "main.eco"]
+}
+
+#[target: test] {
+    #[sources: "tests/*.eco"]
+}

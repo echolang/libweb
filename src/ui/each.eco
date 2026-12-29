@@ -1,0 +1,345 @@
+/**
+ * Keyed lists. Each item gets a row, built once and kept while its key is in
+ * the list. A row holds its item as a signal, so a changed item updates the
+ * row in place, and the row's effects live in their own root and die with it.
+ * A changed order moves as few rows as possible, so focus, scroll position
+ * and running animations of the others survive.
+ */
+
+namespace ui;
+
+use std::io;
+
+internal class Row<T>
+{
+    internal string $key;
+    internal View $view;
+    internal Root $root;
+    internal Signal<T> $item;
+    // where the row is on the page, -1 before it is
+    internal int32 $at = -1;
+    // the last update that had it in the list
+    internal int32 $seen;
+
+    internal constructor(string $key, View $view, Root $root, Signal<T> $item, int32 $seen)
+    {
+        $this->key = $key;
+        $this->seen = $seen;
+        $this->view = $view;
+        $this->root = $root;
+        $this->item = $item;
+    }
+}
+
+internal class Rows<T>
+{
+    internal map<string, Row<T>> $byKey;
+    internal array<Row<T>> $order;
+    // counts updates
+    internal int32 $run = 0;
+    // whether a repeated key was reported already
+    internal bool $repeated = false;
+
+    internal constructor()
+    {
+        $this->byKey = map<string, Row<T>>();
+        $this->order = array<Row<T>>();
+    }
+}
+
+/**
+ * Which entries of `$at` can stay where they are: a longest increasing
+ * subsequence, ignoring negative ones. Everything else has to move.
+ */
+internal function settled(const array<int32>& $at) : array<bool>
+{
+    $keep = arr::room<bool>($at->count());
+    // $tails[$n] is the index ending the best run of length $n + 1
+    $tails = array<usize>();
+    $before = arr::room<int32>($at->count());
+    for (usize $i = 0; $i < $at->count(); $i++) {
+        $keep->push(false);
+        $before->push(-1);
+        if ($at[$i] < 0) {
+            continue;
+        }
+        usize $low = 0;
+        usize $high = $tails->count();
+        while ($low < $high) {
+            usize $mid = ($low + $high) / 2;
+            if ($at[$tails[$mid]] < $at[$i]) {
+                $low = $mid + 1;
+            } else {
+                $high = $mid;
+            }
+        }
+        if ($low > 0) {
+            $before[$i] = $tails[$low - 1] as int32;
+        }
+        if ($low == $tails->count()) {
+            $tails->push($i);
+        } else {
+            $tails[$low] = $i;
+        }
+    }
+    if ($tails->count() > 0) {
+        int32 $i = $tails[$tails->count() - 1] as int32;
+        while ($i >= 0) {
+            $keep[$i as usize] = true;
+            $i = $before[$i as usize];
+        }
+    }
+    return $keep;
+}
+
+/**
+ * Item `$i`, without subscribing to the list and without copying the rest of
+ * it. Asked for one at a time, so a row that changes the list while it is
+ * built cannot pull it away from under the loop.
+ */
+internal function pick<T>(Readable<array<T>> $items, usize $i) : T
+{
+    Computation? $none = null;
+    Schedule& $now = Runtime::$now;
+    $now->stack->push($none);
+    T $item = $items->read()[$i];
+    $now->stack->pop();
+    return $item;
+}
+
+internal function length<T>(Readable<array<T>> $items) : usize
+{
+    Computation? $none = null;
+    Schedule& $now = Runtime::$now;
+    $now->stack->push($none);
+    usize $n = $items->read()->count();
+    $now->stack->pop();
+    return $n;
+}
+
+/**
+ * The view of one row, with `$root` owning what it creates and nothing
+ * subscribing.
+ */
+internal function build<T>(Root $root, Signal<T> $item, const function<View(Signal<T>)>& $row) : View
+{
+    Computation? $none = null;
+    Schedule& $now = Runtime::$now;
+    $now->owners->push(Owner($root, null));
+    $now->stack->push($none);
+    $view = $row($item);
+    $now->stack->pop();
+    $now->owners->pop();
+    return $view;
+}
+
+/**
+ * Where a list or a branch puts its nodes: at the end of an element, or in
+ * front of the comment that ends a range, wherever that is by now.
+ */
+internal struct Spot
+{
+    // null for a range, whose parent changes when it moves
+    internal web::Node? $box;
+    internal js::Value $end;
+
+    internal const function parent() : web::Node?
+    {
+        if ($this->box != null) {
+            return $this->box;
+        }
+        return web::Node($this->end)->parentNode();
+    }
+}
+
+/**
+ * The rows of `$items` at `$spot`, kept up to date.
+ */
+internal function rows<T>(
+    Spot $spot,
+    Readable<array<T>> $items,
+    function<string(T)> $key,
+    function<View(Signal<T>)> $row,
+    function<bool(const T&, const T&)> $same
+) : void
+{
+    $rows = Rows<T>();
+    $owner = Runtime::owner();
+    ui::effect(function() : void {
+        // the one read that subscribes
+        $order = arr::room<Row<T>>($items->read()->count());
+        $rows->run = $rows->run + 1;
+        if ($rows->byKey->empty()) {
+            $rows->byKey->reserve($order->capacity());
+        }
+        // how many rows share a key so far, for keys that repeat
+        $copies = map<string, int32>();
+        for (usize $i = 0; $i < length<T>($items); $i++) {
+            T $item = pick<T>($items, $i);
+            string $name = $key($item);
+            // most rows are where they were, that needs no lookup
+            if ($i < $rows->order->count()) {
+                Row<T> $here = $rows->order[$i];
+                if ($here->seen != $rows->run && $here->key == $name) {
+                    $here->seen = $rows->run;
+                    $order->push($here);
+                    if (!$same($here->item->look(), $item)) {
+                        $here->item->set($item);
+                    }
+                    continue;
+                }
+            }
+            string $k = $name->clone();
+            // a repeated key names the second row, the third and so on
+            int32 $n = 1;
+            bool $known = $rows->byKey->has($k);
+            while ($known && $rows->byKey[$k]->seen == $rows->run) {
+                if ($n == 1 && $copies->has($name)) {
+                    // the ones before are taken, no need to try them again
+                    $n = $copies[$name];
+                }
+                $n++;
+                $k = "{$name}\n{$n}";
+                $known = $rows->byKey->has($k);
+            }
+            if ($n > 1) {
+                $copies[$name] = $n;
+            }
+            if ($n > 1 && !$rows->repeated) {
+                $rows->repeated = true;
+                io::eprintln("ui::each: more than one item has the key '{$name}'; its rows are told apart by their order only");
+            }
+            if ($known) {
+                Row<T> $have = $rows->byKey[$k];
+                $have->seen = $rows->run;
+                $order->push($have);
+                if (!$same($have->item->look(), $item)) {
+                    $have->item->set($item);
+                }
+                continue;
+            }
+            // under the list's owner, not this effect, whose next run would
+            // take the row down again
+            $root = $owner->child();
+            $signal = ui::signal<T>($item);
+            $view = build<T>($root, $signal, $row);
+            $made = Row<T>($k, $view, $root, $signal, $rows->run);
+            $rows->byKey[$k] = $made;
+            $order->push($made);
+        }
+        // a handle each and no borrow, `dispose` runs cleanups of the app
+        foreach ($rows->order as $old) {
+            if ($old->seen != $rows->run) {
+                $old->root->dispose();
+                $old->view->remove();
+                $rows->byKey->remove($old->key);
+            }
+        }
+        $rows->order = $order;
+
+        bool $moved = false;
+        for (usize $i = 0; $i < $order->count(); $i++) {
+            if ($order[$i]->at != $i as int32) {
+                $moved = true;
+                break;
+            }
+        }
+        if (!$moved) {
+            return;
+        }
+
+        web::Node $parent = guard $spot->parent() else {
+            // something else took the page apart
+            return;
+        };
+        $at = arr::room<int32>($order->count());
+        foreach ($order as const &$r) {
+            $at->push($r->at);
+        }
+        $keep = settled($at);
+        js::Value $next = $spot->end;
+        for (usize $i = $order->count(); $i > 0; $i--) {
+            Row<T> $r = $order[$i - 1];
+            if (!$keep[$i - 1]) {
+                $r->view->place($parent, $next);
+            }
+            $r->at = ($i - 1) as int32;
+            $next = $r->view->first->raw;
+        }
+    });
+}
+
+/**
+ * A `<$tag>` with one `$row` per item of `$items`, keyed by `$key`. `$items`
+ * is a signal or a memo, so a filtered or sorted list is `ui::memo` away.
+ *
+ * `$row` runs once per key; read the item through the signal it gets, inside
+ * the closures that should follow it. An item equal to the one its row shows,
+ * by `==`, leaves the row alone. Keys should be unique: items that share one
+ * all get a row, but which is which goes by their order.
+ */
+public function each<T>(
+    const string& $tag,
+    Readable<array<T>> $items,
+    function<string(T)> $key,
+    function<View(Signal<T>)> $row
+) : Element
+{
+    $box = ui::el($tag);
+    rows<T>(Spot(web::Node($box->el->raw), js::Value::nil()), $items, $key, $row, function(const T& $a, const T& $b) : bool {
+        return $a == $b;
+    });
+    return $box;
+}
+
+/**
+ * As above for a type without `==`, or with a cheaper test: a row is left
+ * alone while `$same($shown, $item)` is true. Compare everything the row
+ * shows. A class changed in place is the same object before and after, so
+ * answer `false` for one, or use values.
+ */
+public function each<T>(
+    const string& $tag,
+    Readable<array<T>> $items,
+    function<string(T)> $key,
+    function<View(Signal<T>)> $row,
+    same: function<bool(T, T)> $same
+) : Element
+{
+    $box = ui::el($tag);
+    rows<T>(Spot(web::Node($box->el->raw), js::Value::nil()), $items, $key, $row, function(const T& $a, const T& $b) : bool {
+        return $same($a, $b);
+    });
+    return $box;
+}
+
+/**
+ * The rows alone, without an element around them. For rows between other
+ * children, or of several nodes each.
+ */
+public function each<T>(
+    Readable<array<T>> $items,
+    function<string(T)> $key,
+    function<View(Signal<T>)> $row
+) : View
+{
+    $range = View::range();
+    rows<T>(Spot(null, $range->last->raw), $items, $key, $row, function(const T& $a, const T& $b) : bool {
+        return $a == $b;
+    });
+    return $range;
+}
+
+public function each<T>(
+    Readable<array<T>> $items,
+    function<string(T)> $key,
+    function<View(Signal<T>)> $row,
+    same: function<bool(T, T)> $same
+) : View
+{
+    $range = View::range();
+    rows<T>(Spot(null, $range->last->raw), $items, $key, $row, function(const T& $a, const T& $b) : bool {
+        return $same($a, $b);
+    });
+    return $range;
+}

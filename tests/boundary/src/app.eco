@@ -1,0 +1,569 @@
+/**
+ * One export per thing that once went wrong at the boundary.
+ */
+
+namespace boundary;
+
+#[web::export]
+public enum Mode
+{
+    case first;
+    case second;
+}
+
+#[web::export]
+public enum Shape
+{
+    case dot;
+    case circle(float64 $radius);
+}
+
+#[web::export]
+public class Box
+{
+    private int32 $n = 0;
+
+    public constructor(int32 $n)
+    {
+        $this->n = $n;
+    }
+
+    public const function value() : int32
+    {
+        return $this->n;
+    }
+}
+
+#[web::export]
+public class Bag
+{
+    public int32 $n = 3;
+
+    public const function value() : int32
+    {
+        return $this->n;
+    }
+}
+
+#[web::import: "./host.js"]
+public interface Host
+{
+    function boom() : void;
+    function tryBoom() : status<js::Error>;
+    function put(uint32 $n, uint64 $big) : void;
+    // `$len` once met the shim's own
+    function pad(const string& $text, int32 $len) : string;
+    function started() : void;
+}
+
+private function host() : Host
+{
+    Host $h = guard web::imported<Host>();
+    return $h;
+}
+
+#[web::start]
+public function start() : void
+{
+    host()->started();
+}
+
+#[web::export]
+public function bigU32() : uint32
+{
+    return 4000000000 as uint32;
+}
+
+#[web::export]
+public function bigU64() : uint64
+{
+    return 18446744073709551615 as uint64;
+}
+
+#[web::export]
+public function small(uint8 $n) : uint8
+{
+    return $n;
+}
+
+#[web::export]
+public function hostPut() : void
+{
+    host()->put(4000000000 as uint32, 18446744073709551615 as uint64);
+}
+
+#[web::export]
+public function hostPad() : string
+{
+    return host()->pad('a', 3);
+}
+
+#[web::export]
+public function opts(int32 $a = 1, int32 $b = 2) : string
+{
+    return "{$a},{$b}";
+}
+
+#[web::export]
+public function sum(int32 $a = 1, int32 $b = 2) : int32
+{
+    return $a + $b;
+}
+
+#[web::export]
+public function mode(Mode $m) : string
+{
+    return match ($m) {
+        Mode::first => 'first',
+        Mode::second => 'second',
+    };
+}
+
+#[web::export]
+public function radius(js::Value $also, Shape $s) : float64
+{
+    return match ($s) {
+        Shape::dot => 0.0,
+        Shape::circle($r) => $r,
+    };
+}
+
+#[web::export]
+public function unbox(Box $b) : int32
+{
+    return $b->value();
+}
+
+#[web::export]
+public function echoText(const string& $s) : string
+{
+    return $s->clone();
+}
+
+// a JS global of this name is used by nothing in the glue
+#[web::export]
+public function load(int32 $x) : int32
+{
+    return $x;
+}
+
+#[web::export]
+public function init(int32 $x) : int32
+{
+    return $x;
+}
+
+#[web::export]
+public function setOn(js::Value $target) : string
+{
+    guard $target->set('x', js::Value(1)) else ($e) {
+        return $e->message();
+    }
+    return 'set';
+}
+
+#[web::export]
+public function asText(js::Value $v) : string
+{
+    return $v->text();
+}
+
+#[web::export]
+public function hostBoom() : string
+{
+    host()->boom();
+    return 'carried on';
+}
+
+#[web::export]
+public function hostTryBoom() : string
+{
+    guard host()->tryBoom() else ($e) {
+        return $e->message();
+    }
+    return 'no error';
+}
+
+/**
+ * A throwing call that has no result to return, inside and outside of
+ * `js::attempt`. A getter on `undefined` always throws.
+ */
+#[web::export]
+public function attempts() : string
+{
+    $out = '';
+    $broken = web::Node(js::Value::undefined());
+    status<js::Error> $bad = js::attempt(function() : void {
+        status<js::Error> $inner = js::attempt(function() : void {});
+        if ($inner->failed()) {
+            die('the inner attempt caught nothing');
+        }
+        $broken->nodeType();
+    });
+    if ($bad->failed()) {
+        $out->append('threw,');
+    }
+    status<js::Error> $good = js::attempt(function() : void {});
+    if (!$good->failed()) {
+        $out->append('clean');
+    }
+    return $out;
+}
+
+#[web::export]
+public function recurse(int32 $n) : int32
+{
+    if ($n == 0) {
+        return 0;
+    }
+    // the text keeps every frame alive until the stack runs out
+    $here = "{$n}";
+    int32 $below = boundary::recurse($n + 1);
+    return $below + $here->size() as int32;
+}
+
+#[web::export]
+public function stop(string $why) : void
+{
+    die($why);
+}
+
+/**
+ * Call `$fn`, then keep going. What must not happen when `$fn` panicked.
+ */
+#[web::export]
+public function dispatch(js::Value $target, js::Value $event) : string
+{
+    web::EventTarget($target)->dispatchEvent(web::Event($event));
+    return web::Event($event)->type_();
+}
+
+#[web::export]
+public function listenAndDie(js::Value $target) : void
+{
+    web::EventTarget($target)->on('ping', function(web::Event $e) : void {
+        die('in a listener');
+    });
+}
+
+// ---- lifetimes
+
+#[web::export]
+public function plainListener(js::Value $t) : void
+{
+    web::EventTarget($t)->on('ping', function(web::Event $e) : void {});
+}
+
+/**
+ * Captures its own target, the circle no collector sees, and stops.
+ */
+#[web::export]
+public function stoppedListener(js::Value $t) : void
+{
+    $target = web::EventTarget($t);
+    web::Subscription $s = $target->on('ping', function(web::Event $e) : void {
+        $target->jsHandle();
+    });
+    $s->stop();
+}
+
+#[web::export]
+public function stopTwice(js::Value $t) : void
+{
+    web::Subscription $s = web::EventTarget($t)->on('ping', function(web::Event $e) : void {});
+    $s->stop();
+    $s->stop();
+}
+
+/**
+ * What `js::attempt` makes of listening on `$t`.
+ */
+#[web::export]
+public function tryListen(js::Value $t) : string
+{
+    status<js::Error> $done = js::attempt(function() : void {
+        web::EventTarget($t)->on('ping', function(web::Event $e) : void {});
+    });
+    if ($done->failed()) {
+        return $done->failure()->message();
+    }
+    return 'listening';
+}
+
+#[web::export]
+public function scopedListener(js::Value $t) : void
+{
+    $target = web::EventTarget($t);
+    web::Listener $l = $target->listen('ping', function(web::Event $e) : void {
+        $target->jsHandle();
+    });
+}
+
+#[web::export]
+public function stoppedFrames() : void
+{
+    web::Frames $f = web::frame(function(float64 $dt) : void {});
+    $f->stop();
+}
+
+#[web::export]
+public function firedTimeout() : void
+{
+    web::timeout(0.0, function() : void {});
+}
+
+#[web::export]
+public function cancelledTimeout(js::Value $fn) : void
+{
+    web::Timer $t = web::timeout(1.0, function() : void {
+        $none = array<js::Value>();
+        $fn->invoke($none);
+    });
+    $t->stop();
+}
+
+/**
+ * Stops itself from inside its own closure, on the second call.
+ */
+#[web::export]
+public function selfStoppingInterval(js::Value $fn) : void
+{
+    $state = Ticking();
+    $state->timer = web::interval(1.0, function() : void {
+        $state->calls = $state->calls + 1;
+        if ($state->calls == 2) {
+            $state->timer?->stop();
+            $state->timer = null;
+        }
+        // captured, and still here after the stop
+        $none = array<js::Value>();
+        $fn->invoke($none);
+    });
+}
+
+public class Ticking
+{
+    public int32 $calls = 0;
+    public web::Timer? $timer = null;
+}
+
+/**
+ * Register each way to follow `$p`, reporting to `$fn(which, text)`.
+ */
+#[web::export]
+public function follow(js::Value $p, js::Value $fn) : void
+{
+    $tell = function(string $which, string $text) : void {
+        array<js::Value> $xs = [js::Value($which), js::Value($text)];
+        $fn->invoke($xs);
+    };
+    $promise = js::Promise($p);
+    $promise->then(function(js::Value $v) : void {
+        $tell('both', $v->text());
+    }, fail: function(js::Error $e) : void {
+        $tell('both', $e->message());
+    });
+    $promise->then(function(js::Value $v) : void {
+        $tell('then', $v->text());
+    })->fail(function(js::Error $e) : void {
+        $tell('passed on', $e->message());
+    });
+}
+
+#[web::export]
+public function fetchText(string $url, js::Value $fn) : void
+{
+    web::fetch($url)->text(function(result<string, web::FetchError> $r) : void {
+        string $text = guard $r else ($e) {
+            array<js::Value> $xs = [js::Value($e->message())];
+            $fn->invoke($xs);
+            return;
+        };
+        array<js::Value> $xs = [js::Value($text)];
+        $fn->invoke($xs);
+    });
+}
+
+// ---- arguments, views and the wire
+
+public class Kept
+{
+    public js::Args? $args = null;
+    public js::Value? $view = null;
+}
+
+public struct Keep
+{
+    public static Kept $one = Kept();
+}
+
+/**
+ * The outer call's argument, read while another callback runs inside of it.
+ */
+#[web::export]
+public function nestedArgs() : string
+{
+    $outer = js::callback(function(js::Args $a) : js::Value {
+        $inner = js::callback(function(js::Args $b) : js::Value {
+            return $a->at(0);
+        });
+        array<js::Value> $xs = [js::Value('inner')];
+        return $inner->invoke($xs)->or(js::Value('threw'));
+    });
+    array<js::Value> $xs = [js::Value('outer')];
+    return $outer->invoke($xs)->or(js::Value('threw'))->text();
+}
+
+#[web::export]
+public function lateArgs() : string
+{
+    $keep = js::callback(function(js::Args $a) : js::Value {
+        Keep::$one->args = $a;
+        return .undefined();
+    });
+    array<js::Value> $xs = [js::Value('gone')];
+    $keep->invoke($xs);
+    js::Args $late = guard Keep::$one->args;
+    return $late->at(0)->text();
+}
+
+/**
+ * Lends an array to `$fn`, then answers what a kept handle on it reads as.
+ */
+#[web::export]
+public function lend(js::Value $fn) : string
+{
+    array<float32> $data = [1.0f, 2.0f, 3.0f];
+    js::view($data, function(js::Value $v) : void {
+        Keep::$one->view = $v;
+        array<js::Value> $xs = [$v];
+        $fn->invoke($xs);
+    });
+    js::Value $kept = guard Keep::$one->view;
+    Keep::$one->view = null;
+    return $kept->text();
+}
+
+#[web::export]
+public function copied() : js::Value
+{
+    array<float32> $data = [1.0f, 2.0f, 3.0f];
+    return js::copy($data);
+}
+
+#[web::export]
+public struct Pair
+{
+    public string $a;
+    public js::Value $b;
+}
+
+#[web::export]
+public function join(Pair $p) : string
+{
+    return "{$p->a}|{$p->b->text()}";
+}
+
+#[web::export]
+public function count(array<string> $all) : int32
+{
+    return $all->count() as int32;
+}
+
+/**
+ * Reads `$o->boom`, inside of `js::attempt` or not.
+ */
+#[web::export]
+public function read(js::Value $o, bool $attempt) : string
+{
+    if (!$attempt) {
+        return $o->get('boom')->text();
+    }
+    $done = js::attempt(function() : void {
+        $o->get('boom');
+    });
+    if ($done->failed()) {
+        return $done->failure()->message();
+    }
+    return 'nothing thrown';
+}
+
+#[web::export]
+public function attemptBoom() : string
+{
+    $done = js::attempt(function() : void {
+        host()->boom();
+    });
+    if ($done->failed()) {
+        return $done->failure()->message();
+    }
+    return 'nothing thrown';
+}
+
+// ---- ui
+
+public struct Item
+{
+    public string $key;
+    public string $label;
+}
+
+operator (const Item& $a) == (const Item& $b) : bool
+{
+    return $a->key == $b->key && $a->label == $b->label;
+}
+
+public struct App
+{
+    public static ui::Signal<array<Item>>? $items = null;
+    public static ui::Root? $root = null;
+}
+
+/**
+ * Mount a list into `#app`: one `<li>` per item, and an `<input>` bound to a
+ * signal, whose listener captures the input itself.
+ */
+#[web::export]
+public function mount() : bool
+{
+    $none = array<Item>();
+    ui::Signal<array<Item>> $items = ui::signal<array<Item>>($none);
+    ui::Root $root = guard ui::mount('#app', function() : ui::View {
+        return ui::each<Item>('ul', $items, function(Item $i) : string {
+            return $i->key;
+        }, function(ui::Signal<Item> $i) : ui::View {
+            ui::Signal<string> $draft = ui::signal<string>('');
+            return ui::el('li')->text(function() : string {
+                return $i->get()->label;
+            })->bind(value: $draft);
+        });
+    }) else {
+        return false;
+    };
+    App::$items = $items;
+    App::$root = $root;
+    return true;
+}
+
+/**
+ * Show `$labels`, keyed by their first character.
+ */
+#[web::export]
+public function show(array<string> $labels) : void
+{
+    ui::Signal<array<Item>> $items = guard App::$items;
+    $next = array<Item>();
+    foreach ($labels as const &$l) {
+        $next->push(Item($l->sub(0, 1), $l));
+    }
+    $items->set($next);
+}
+
+#[web::export]
+public function unmount() : void
+{
+    ui::Root $root = guard App::$root;
+    $root->dispose();
+    App::$root = null;
+    App::$items = null;
+}

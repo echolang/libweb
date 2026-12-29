@@ -1,0 +1,16 @@
+/**
+ * `"{$value}"` for the js types. A namespace is a property of the file, so
+ * these live here and not beside the types.
+ */
+
+namespace str;
+
+public function from(const js::Value& $value) : string
+{
+    return $value->text();
+}
+
+public function from(const js::Error& $error) : string
+{
+    return $error->message();
+}

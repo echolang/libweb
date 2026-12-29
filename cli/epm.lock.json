@@ -1,0 +1,27 @@
+{
+  "lockVersion": 3,
+  "packages": [
+    {
+      "name": "echolang/libhttp",
+      "version": "0.3.0",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/echolang/libhttp"
+      },
+      "rev": "34822987b1e8282eb0442d3f15c7eb123d608206",
+      "sha256": "5df04fe76e70e75748f8551f2296d8ea8a056a197ff8d1b44681d7ff50755876",
+      "requires": []
+    },
+    {
+      "name": "echolang/libjson",
+      "version": "0.3.1",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/echolang/libjson"
+      },
+      "rev": "37a580d3d3559c31708884388f3121d9c74ce570",
+      "sha256": "7f411e3df7732d94400d2fcecd0a97ae7c34ae6e95e6c62e6454a8bb27ffe8f8",
+      "requires": []
+    }
+  ]
+}

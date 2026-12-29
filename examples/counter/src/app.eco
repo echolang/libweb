@@ -1,0 +1,39 @@
+/**
+ * Count clicks. `start` runs once the page has loaded the module.
+ */
+
+namespace counter;
+
+/**
+ * The clicks so far. A class, so `start` and the click closure share it
+ * instead of each holding a copy.
+ */
+public class Tally
+{
+    public int32 $clicks = 0;
+}
+
+#[web::start]
+public function start() : void
+{
+    web::Element $label = guard web::query('#count') else {
+        return;
+    };
+    web::Element $button = guard web::query('#inc') else {
+        return;
+    };
+    web::Element $log = guard web::query('#log') else {
+        return;
+    };
+    $tally = Tally();
+
+    $button->on(click: function(web::MouseEvent $e) : void {
+        $tally->clicks = $tally->clicks + 1;
+        $label->text("{$tally->clicks}");
+        $line = web::create('li');
+        $line->text("click at {$e->x()}, {$e->y()}");
+        $log->append($line);
+    });
+
+    js::global('console')->call('log', 'counter: ready');
+}

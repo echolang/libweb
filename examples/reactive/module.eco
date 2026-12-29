@@ -1,0 +1,13 @@
+/*
+ * The ui layer: signals, derived values, a two-way input, and a keyed list
+ * that adds, removes, toggles and reorders rows without rebuilding them.
+ */
+
+#[module: "reactive"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "reactive" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

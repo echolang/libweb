@@ -1,0 +1,234 @@
+/**
+ * A little geometry library, exported to JS.
+ */
+
+namespace geo;
+
+#[web::export]
+public struct Vec2
+{
+    public float64 $x;
+    public float64 $y;
+}
+
+#[web::export]
+public enum ParseError
+{
+    case empty;
+    case badDigit(int32 $at);
+}
+
+#[web::export]
+public enum Shape
+{
+    case dot;
+    case circle(float64 $radius);
+    case rect(Vec2 $size, string $label);
+}
+
+/**
+ * Parse a decimal integer. Digits only, no sign.
+ */
+#[web::export]
+public function parse(string $raw) : result<int32, ParseError>
+{
+    if ($raw->empty()) {
+        return .error(.empty);
+    }
+    int32 $n = 0;
+    for (usize $i = 0; $i < $raw->size(); $i++) {
+        uint8 $b = $raw->byte($i);
+        if ($b < 48 || $b > 57) {
+            return .error(.badDigit($i as int32));
+        }
+        $n = $n * 10 + ($b as int32 - 48);
+    }
+    return .ok($n);
+}
+
+#[web::export]
+public function add(int32 $a, int32 $b) : int32
+{
+    return $a + $b;
+}
+
+/**
+ * The centre of all points, or null for none.
+ */
+#[web::export]
+public function centroid(array<Vec2> $points) : Vec2?
+{
+    if ($points->empty()) {
+        return null;
+    }
+    float64 $x = 0.0;
+    float64 $y = 0.0;
+    foreach ($points as const &$p) {
+        $x = $x + $p->x;
+        $y = $y + $p->y;
+    }
+    float64 $n = $points->count() as float64;
+    return Vec2($x / $n, $y / $n);
+}
+
+#[web::export]
+public function area(Shape $s) : float64
+{
+    return match ($s) {
+        Shape::dot => 0.0,
+        Shape::circle($r) => 3.141592653589793 * $r * $r,
+        Shape::rect($size, $label) => $size->x * $size->y,
+    };
+}
+
+#[web::export]
+public function greet(string $name, string $greeting = 'Hello') : string
+{
+    return "{$greeting}, {$name}!";
+}
+
+/**
+ * Hand a JS value back after setting a field on it.
+ */
+#[web::export]
+public function tag(js::Value $target, string $label) : js::Value
+{
+    $target->set('label', $label);
+    return $target;
+}
+
+#[web::export]
+public class Counter
+{
+    private int32 $n = 0;
+
+    public constructor(int32 $start)
+    {
+        $this->n = $start;
+    }
+
+    public constructor(twice: int32 $start)
+    {
+        $this->n = $start * 2;
+    }
+
+    public function inc(int32 $by = 1) : void
+    {
+        $this->n = $this->n + $by;
+    }
+
+    public const function value() : int32
+    {
+        return $this->n;
+    }
+
+    public const function describe(string $prefix) : string
+    {
+        return "{$prefix}{$this->n}";
+    }
+
+    public static function zero() : Counter
+    {
+        return Counter(0);
+    }
+}
+
+/**
+ * Stop the program, to show how a panic reaches JS.
+ */
+#[web::export]
+public function boom(string $why) : void
+{
+    die($why);
+}
+
+/**
+ * Functions the page provides, implemented in web/host.js.
+ */
+#[web::import: "./web/host.js"]
+public interface Host
+{
+    function shout(string $text) : string;
+    function twice(float64 $n) : float64;
+    function isEven(int32 $n) : bool;
+    function config() : js::Value;
+    function log(string $message) : void;
+    function parse(const string& $json) : result<js::Value, js::Error>;
+}
+
+/**
+ * Call every Host function once and report what came back.
+ */
+#[web::export]
+public function useHost() : string
+{
+    Host $host = guard web::imported<Host>() else {
+        return 'no host';
+    };
+    $host->log('from echo');
+    js::Value $cfg = $host->config();
+    string $theme = $cfg->get('theme')->asStr() ?? '?';
+    return "{$host->shout('grüezi')} {$host->twice(21.0)} {$host->isEven(4)} {$theme}";
+}
+
+/**
+ * A host function that throws, caught in Echo.
+ */
+#[web::export]
+public function hostParse(const string& $json) : string
+{
+    Host $host = guard web::imported<Host>() else {
+        return 'no host';
+    };
+    js::Value $v = guard $host->parse($json) else ($e) {
+        return $e->thrown->get('name')->text();
+    };
+    return $v->get('a')->text();
+}
+
+/**
+ * Fetch `$url` as text and tell `$done` how it went.
+ */
+#[web::export]
+public function fetchInfo(string $url, js::Value $done) : void
+{
+    web::fetch($url)->text(function(result<string, web::FetchError> $r) : void {
+        $args = array<js::Value>();
+        if ($r->has_value()) {
+            int32 $size = $r->unwrap()->size() as int32;
+            $args->push(js::Value("ok {$size}"));
+        } else {
+            $args->push(js::Value($r->failure()->message()));
+        }
+        $done->invoke($args);
+    });
+}
+
+/**
+ * Fetch `$url` as bytes and hand `$done` the count and the first byte.
+ */
+#[web::export]
+public function fetchBytes(string $url, js::Value $done) : void
+{
+    web::fetch($url)->bytes(function(result<array<uint8>, web::FetchError> $r) : void {
+        $args = array<js::Value>();
+        if ($r->has_value()) {
+            array<uint8> $data = $r->unwrap();
+            $args->push(js::Value($data->count() as int32));
+            $args->push(js::Value($data[0] as int32));
+        }
+        $done->invoke($args);
+    });
+}
+
+/**
+ * A DOM call that throws hands the exception back.
+ */
+#[web::export]
+public function badSelector() : string
+{
+    web::Element? $found = guard web::document()->querySelector('##nope') else ($e) {
+        return $e->thrown->get('name')->text();
+    };
+    return 'nothing thrown';
+}

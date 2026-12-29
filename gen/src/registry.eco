@@ -1,0 +1,133 @@
+/**
+ * Every definition of every IDL file, merged: partials folded into their
+ * interface, mixins folded into whoever `includes` them, typedefs kept for
+ * resolution. Then `members` flattens one interface with all its ancestors,
+ * the shape a binding needs because Echo structs do not inherit.
+ */
+
+namespace webidl;
+
+/**
+ * A member as one interface sees it.
+ */
+public struct Owned
+{
+    public Member $member;
+    // the interface in the inheritance chain it sits on, not the mixin
+    public string $level;
+}
+
+public class Registry
+{
+    public map<string, Definition> $ifaces = map<string, Definition>();
+    public map<string, Definition> $mixins = map<string, Definition>();
+    public map<string, IdlType> $aliases = map<string, IdlType>();
+    public map<string, bool> $enums = map<string, bool>();
+    public map<string, bool> $callbacks = map<string, bool>();
+    public array<Definition> $includes = array<Definition>();
+
+    public function add(const array<Definition>& $defs) : void
+    {
+        foreach ($defs as const &$d) {
+            if ($d->kind == DefKind::iface) {
+                $this->merge($this->ifaces, $d);
+            } else if ($d->kind == DefKind::mixin) {
+                $this->merge($this->mixins, $d);
+            } else if ($d->kind == DefKind::alias) {
+                $this->aliases[$d->name] = $d->aliased;
+            } else if ($d->kind == DefKind::choice) {
+                $this->enums[$d->name] = true;
+            } else if ($d->kind == DefKind::callback) {
+                $this->callbacks[$d->name] = true;
+            } else if ($d->kind == DefKind::includes) {
+                $this->includes->push($d);
+            }
+        }
+    }
+
+    /**
+     * Fold every `A includes M;` into A. The members stay owned by M.
+     */
+    public function finish() : void
+    {
+        foreach ($this->includes as const &$inc) {
+            if (!$this->ifaces->has($inc->name) || !$this->mixins->has($inc->parent)) {
+                continue;
+            }
+            Definition $target = $this->ifaces[$inc->name];
+            Definition $mixin = $this->mixins[$inc->parent];
+            foreach ($mixin->members as const &$m) {
+                $target->members->push($m);
+            }
+        }
+    }
+
+    /**
+     * `$name`, then its parent, up to the root.
+     */
+    public function chain(const string& $name) : array<string>
+    {
+        $out = array<string>();
+        string $at = $name->clone();
+        while (!$at->empty() && $this->ifaces->has($at) && $out->count() < 32) {
+            $out->push($at);
+            $at = $this->ifaces[$at]->parent->clone();
+        }
+        return $out;
+    }
+
+    /**
+     * Every member `$name` has, its own first, then each ancestor's.
+     */
+    public function members(const string& $name) : array<Owned>
+    {
+        $out = array<Owned>();
+        foreach ($this->chain($name) as const &$level) {
+            Definition $d = $this->ifaces[$level];
+            foreach ($d->members as const &$m) {
+                $out->push(Owned($m, $level));
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Follow typedefs until a type is not one, keeping nullability.
+     */
+    public function resolve(IdlType $t) : IdlType
+    {
+        IdlType $at = $t;
+        int32 $guard = 0;
+        while ($at->kind == TypeKind::named && $this->aliases->has($at->name) && $guard < 16) {
+            IdlType $next = $this->aliases[$at->name];
+            if ($at->nullable && !$next->nullable) {
+                $copy = IdlType($next->kind, $next->name);
+                $copy->args = $next->args;
+                $copy->nullable = true;
+                $at = $copy;
+            } else {
+                $at = $next;
+            }
+            $guard = $guard + 1;
+        }
+        return $at;
+    }
+
+    private function merge(map<string, Definition>& $into, Definition $d) : void
+    {
+        foreach ($d->members as &$m) {
+            $m->owner = $d->name;
+        }
+        if (!$into->has($d->name)) {
+            $into[$d->name] = $d;
+            return;
+        }
+        Definition $have = $into[$d->name];
+        foreach ($d->members as const &$m) {
+            $have->members->push($m);
+        }
+        if (!$d->partial) {
+            $have->parent = $d->parent;
+        }
+    }
+}

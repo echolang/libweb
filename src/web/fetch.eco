@@ -1,0 +1,128 @@
+/**
+ * `fetch`, finished in Echo: a closure gets a `result` with the body, and
+ * a failed request is an enum case, not an exception.
+ */
+
+namespace web;
+
+public enum FetchError
+{
+    case network(string $message);
+    case status(int32 $code, string $text);
+    case body(string $message);
+
+    public const function message() : string
+    {
+        return match ($this) {
+            FetchError::network($message) => "network: {$message}",
+            FetchError::status($code, $text) => "HTTP {$code} {$text}",
+            FetchError::body($message) => "body: {$message}",
+        };
+    }
+}
+
+/**
+ * A request in flight. Pick how to read the body.
+ */
+public struct Pending
+{
+    public js::Promise $response;
+
+    /**
+     * The body as text.
+     */
+    public const function text(function<void(result<string, FetchError>)> $done) : void
+    {
+        $this->read('text', function(js::Value $v) : void {
+            $done(.ok($v->text()));
+        }, function(FetchError $e) : void {
+            $done(.error($e));
+        });
+    }
+
+    /**
+     * The body parsed as JSON, as a JS value.
+     */
+    public const function json(function<void(result<js::Value, FetchError>)> $done) : void
+    {
+        $this->read('json', function(js::Value $v) : void {
+            $done(.ok($v));
+        }, function(FetchError $e) : void {
+            $done(.error($e));
+        });
+    }
+
+    /**
+     * The body as bytes, copied into Echo memory.
+     */
+    public const function bytes(function<void(result<array<uint8>, FetchError>)> $done) : void
+    {
+        $this->read('arrayBuffer', function(js::Value $v) : void {
+            array<uint8> $data = guard $v->bytes() else {
+                $done(.error(.body('not an ArrayBuffer')));
+                return;
+            };
+            $done(.ok($data));
+        }, function(FetchError $e) : void {
+            $done(.error($e));
+        });
+    }
+
+    private const function read(
+        const string& $how,
+        function<void(js::Value)> $ok,
+        function<void(FetchError)> $fail
+    ) : void
+    {
+        string $method = $how->clone();
+        $this->response->then(function(js::Value $res) : void {
+            if (!$res->get('ok')->truthy()) {
+                int32 $code = ($res->get('status')->asNumber() ?? 0.0) as int32;
+                $fail(.status($code, $res->get('statusText')->text()));
+                return;
+            }
+            js::Value $body = guard $res->call($method) else ($e) {
+                $fail(.body($e->message()));
+                return;
+            };
+            js::Promise(mv $body)->then($ok, fail: function(js::Error $e) : void {
+                $fail(.body($e->message()));
+            });
+        }, fail: function(js::Error $e) : void {
+            $fail(.network($e->message()));
+        });
+    }
+}
+
+/**
+ * Start a GET for `$url`.
+ */
+public function fetch(const string& $url) : Pending
+{
+    return web::fetch($url, js::Value::undefined());
+}
+
+/**
+ * A promise already rejected with `$e`, so a request that could not even
+ * start still reaches the `network` case.
+ */
+private function rejected(const js::Error& $e) : js::Promise
+{
+    js::Value $reason = $e->thrown;
+    js::Value $p = guard js::global('Promise')->call('reject', $reason) else {
+        return js::Promise(js::Value::undefined());
+    };
+    return js::Promise($p);
+}
+
+/**
+ * Start a request with `$init`, the second argument of JS `fetch`
+ * (`method`, `headers`, `body`...), built with `js::Value::object()`.
+ */
+public function fetch(const string& $url, const js::Value& $init) : Pending
+{
+    js::Value $promise = guard js::Value::global()->call('fetch', $url, $init) else ($e) {
+        return Pending(web::rejected($e));
+    };
+    return Pending(js::Promise($promise));
+}

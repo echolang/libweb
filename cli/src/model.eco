@@ -1,0 +1,756 @@
+/**
+ * What `echoc -p decls` says, cut down to what bindgen needs.
+ *
+ * Only declarations carrying a `#[web::...]` tool attribute are kept, plus
+ * whatever they mention. The JSON is the compiler's, so names arrive fully
+ * qualified (`geo::Vec2`) and a type is a tree: `prim`, `string`, `array`,
+ * `optional`, `named` with `result` and `status` among the named ones.
+ */
+
+namespace ecoweb;
+
+public enum TyKind
+{
+    case prim;
+    case text;
+    case list;
+    case optional;
+    case result;
+    case status;
+    case value;
+    case named;
+    case other;
+}
+
+/**
+ * One type as written in a signature. A class, because types nest and an
+ * array of a struct holding itself is not a thing Echo does.
+ */
+public class Ty
+{
+    public TyKind $kind;
+    public string $name;
+    public array<Ty> $args;
+
+    public constructor(TyKind $kind, string $name, array<Ty> $args)
+    {
+        $this->kind = $kind;
+        $this->name = $name;
+        $this->args = $args;
+    }
+
+    public constructor(prim: string $name)
+    {
+        $this->kind = .prim;
+        $this->name = $name;
+        $this->args = array<Ty>();
+    }
+
+    /**
+     * Read one `type` object of the decls JSON.
+     */
+    public static function parse(const json::Value& $v) : Ty
+    {
+        string $kind = Json::text($v, 'kind');
+        $args = array<Ty>();
+        if ($kind == 'prim') {
+            return Ty(prim: Json::text($v, 'name'));
+        }
+        if ($kind == 'string') {
+            return Ty(.text, 'string', $args);
+        }
+        if ($kind == 'array') {
+            $args->push(Ty::parse(Json::field($v, 'of')));
+            return Ty(.list, 'array', $args);
+        }
+        if ($kind == 'optional') {
+            $args->push(Ty::parse(Json::field($v, 'of')));
+            return Ty(.optional, 'optional', $args);
+        }
+        if ($kind == 'ptr' && Json::flag($v, 'borrow') && Json::flag(Json::field($v, 'to'), 'const')) {
+            // `const T&`: the shim owns the value and lends it to the call
+            return Ty::parse(Json::field($v, 'to'));
+        }
+        if ($kind == 'named') {
+            string $name = Json::text($v, 'name');
+            foreach (Json::items($v, 'args') as const &$a) {
+                $args->push(Ty::parse($a));
+            }
+            if ($name == 'result' && $args->count() == 2) {
+                return Ty(.result, $name, $args);
+            }
+            if ($name == 'status' && $args->count() == 1) {
+                return Ty(.status, $name, $args);
+            }
+            if ($name == 'js::Value') {
+                return Ty(.value, $name, $args);
+            }
+            return Ty(.named, $name, $args);
+        }
+        return Ty(.other, $kind, $args);
+    }
+
+    public const function isVoid() : bool
+    {
+        return $this->kind == TyKind::prim && $this->name == 'void';
+    }
+
+    /**
+     * Written in Echo, the way a declaration in the shim spells it.
+     */
+    public const function spell() : string
+    {
+        return match ($this->kind) {
+            TyKind::prim => $this->name,
+            TyKind::text => 'string',
+            TyKind::list => "array<{$this->args[0]->spell()}>",
+            TyKind::optional => "{$this->args[0]->spell()}?",
+            TyKind::result => "result<{$this->args[0]->spell()}, {$this->args[1]->spell()}>",
+            TyKind::status => "status<{$this->args[0]->spell()}>",
+            TyKind::value => 'js::Value',
+            TyKind::named => $this->name,
+            TyKind::other => $this->name,
+        };
+    }
+
+    /**
+     * A name fragment unique to this type, for helper function names.
+     */
+    public const function mangle() : string
+    {
+        return match ($this->kind) {
+            TyKind::prim => Names::prim($this->name),
+            TyKind::text => 'str',
+            TyKind::list => "arr_{$this->args[0]->mangle()}",
+            TyKind::optional => "opt_{$this->args[0]->mangle()}",
+            TyKind::result => "res_{$this->args[0]->mangle()}_{$this->args[1]->mangle()}",
+            TyKind::status => "st_{$this->args[0]->mangle()}",
+            TyKind::value => 'val',
+            TyKind::named => Names::flat($this->name),
+            TyKind::other => Names::flat($this->name),
+        };
+    }
+}
+
+public struct Param
+{
+    public string $name;
+    public string $label;
+    public Ty $type;
+    public bool $defaulted;
+    // written as `const T&`
+    public bool $lent;
+}
+
+public enum Role
+{
+    case free;
+    case method;
+    case shared;
+    case ctor;
+}
+
+public struct Func
+{
+    public string $name;
+    public string $qualified;
+    public string $jsName;
+    public array<Param> $params;
+    public Ty $ret;
+    public string $doc;
+    public string $file;
+    public int64 $line;
+    public Role $role;
+    public bool $constant = false;
+
+    /**
+     * Read one function, method or constructor object.
+     */
+    public static function parse(const json::Value& $v, Role $role) : Func
+    {
+        $params = array<Param>();
+        foreach (Json::items($v, 'params') as const &$p) {
+            $params->push(Param(
+                Json::text($p, 'name'),
+                Json::text($p, 'label'),
+                Ty::parse(Json::field($p, 'type')),
+                Json::flag($p, 'default'),
+                Json::text(Json::field($p, 'type'), 'kind') == 'ptr'
+            ));
+        }
+        string $name = Json::text($v, 'name');
+        $f = Func(
+            $name,
+            Json::text($v, 'qualified'),
+            Json::tool($v, 'js_name') ?? $name,
+            $params,
+            Ty::parse(Json::field($v, 'return')),
+            Json::text($v, 'doc'),
+            Json::text($v, 'file'),
+            Json::int($v, 'line'),
+            $role
+        );
+        $f->constant = Json::flag($v, 'const');
+        return $f;
+    }
+
+    /**
+     * `const ` for a method that only reads, else nothing.
+     */
+    public const function isConst() : string
+    {
+        if ($this->constant) {
+            return 'const ';
+        }
+        return '';
+    }
+
+    /**
+     * How many parameters at the end have a default. Only those can be left
+     * out from JS; a default followed by a required parameter stays required.
+     */
+    public const function optionals() : usize
+    {
+        usize $n = 0;
+        usize $i = $this->params->count();
+        while ($i > 0) {
+            $i = $i - 1;
+            if (!$this->params[$i]->defaulted) {
+                return $n;
+            }
+            $n = $n + 1;
+        }
+        return $n;
+    }
+
+    /**
+     * How many parameters JS has to give.
+     */
+    public const function required() : usize
+    {
+        return $this->params->count() - $this->optionals();
+    }
+
+    /**
+     * The first parameter's label, or nothing. A constructor with one is a
+     * static method of that name in JS.
+     */
+    public const function label() : string
+    {
+        if ($this->params->count() == 0) {
+            return '';
+        }
+        return $this->params[0]->label;
+    }
+
+    public const function where() : string
+    {
+        return "{$this->file}:{$this->line}";
+    }
+}
+
+public struct Field
+{
+    public string $name;
+    public Ty $type;
+    public bool $visible;
+    public bool $defaulted;
+}
+
+public struct Case
+{
+    public string $name;
+    public array<Field> $payload;
+}
+
+public enum Shape
+{
+    case record;
+    case choice;
+    case object;
+}
+
+/**
+ * An exported struct, enum or class.
+ */
+public class TypeDecl
+{
+    public Shape $shape;
+    public string $name;
+    public string $qualified;
+    public string $jsName;
+    public string $doc;
+    public string $file;
+    public int64 $line;
+    public array<Field> $fields = array<Field>();
+    public array<Case> $cases = array<Case>();
+    public array<Func> $ctors = array<Func>();
+    public array<Func> $methods = array<Func>();
+
+    public constructor(Shape $shape, const json::Value& $v)
+    {
+        $this->shape = $shape;
+        $this->name = Json::text($v, 'name');
+        $this->qualified = Json::text($v, 'qualified');
+        $this->jsName = Json::tool($v, 'js_name') ?? $this->name;
+        $this->doc = Json::text($v, 'doc');
+        $this->file = Json::text($v, 'file');
+        $this->line = Json::int($v, 'line');
+        foreach (Json::items($v, 'fields') as const &$f) {
+            if (!Json::flag($f, 'static')) {
+                $this->fields->push(Field(
+                    Json::text($f, 'name'),
+                    Ty::parse(Json::field($f, 'type')),
+                    Json::text($f, 'visibility') == 'public',
+                    Json::flag($f, 'default')
+                ));
+            }
+        }
+        foreach (Json::items($v, 'cases') as const &$c) {
+            $payload = array<Field>();
+            foreach (Json::items($c, 'payload') as const &$p) {
+                $payload->push(Field(Json::text($p, 'name'), Ty::parse(Json::field($p, 'type')), true, false));
+            }
+            $this->cases->push(Case(Json::text($c, 'name'), $payload));
+        }
+        foreach (Json::items($v, 'constructors') as const &$c) {
+            if (Json::text($c, 'visibility') == 'public') {
+                $this->ctors->push(Func::parse($c, .ctor));
+            }
+        }
+        if ($shape == Shape::object && Json::items($v, 'constructors')->count() == 0 && $this->bare()) {
+            $none = array<Param>();
+            $plain = array<Ty>();
+            $this->ctors->push(Func(
+                $this->name, $this->qualified, $this->name, $none,
+                Ty(.named, $this->qualified, $plain), '', $this->file, $this->line, .ctor
+            ));
+        }
+        foreach (Json::items($v, 'methods') as const &$m) {
+            if (Json::text($m, 'visibility') != 'public') {
+                continue;
+            }
+            if (Json::text($m, 'kind') == 'static') {
+                $this->methods->push(Func::parse($m, .shared));
+            } else if (Json::text($m, 'kind') == 'method') {
+                $this->methods->push(Func::parse($m, .method));
+            }
+        }
+    }
+
+    /**
+     * Whether `T()` works without a written constructor: every field has a
+     * default.
+     */
+    private const function bare() : bool
+    {
+        foreach ($this->fields as const &$f) {
+            if (!$f->defaulted) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Every case name in single quotes, the way JS and TypeScript list them.
+     */
+    public const function quoted(const string& $separator) : string
+    {
+        $names = array<string>();
+        foreach ($this->cases as const &$c) {
+            $names->push("'{$c->name}'");
+        }
+        return str::join($names, $separator);
+    }
+
+    /**
+     * True when no case carries a payload, so TS can use plain strings.
+     */
+    public const function plain() : bool
+    {
+        foreach ($this->cases as const &$c) {
+            if ($c->payload->count() > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public const function where() : string
+    {
+        return "{$this->file}:{$this->line}";
+    }
+}
+
+/**
+ * A `#[web::import: "./x.js"]` interface: JS functions Echo calls.
+ */
+public class ImportDecl
+{
+    public string $name;
+    public string $qualified;
+    public string $path;
+    public string $file;
+    public int64 $line;
+    public array<Func> $methods = array<Func>();
+
+    public constructor(const json::Value& $v, const string& $path)
+    {
+        $this->name = Json::text($v, 'name');
+        $this->qualified = Json::text($v, 'qualified');
+        $this->path = $path;
+        $this->file = Json::text($v, 'file');
+        $this->line = Json::int($v, 'line');
+        foreach (Json::items($v, 'members') as const &$m) {
+            if (Json::text($m, 'kind') == 'method') {
+                $this->methods->push(Func::parse($m, .method));
+            }
+        }
+    }
+
+    public const function where() : string
+    {
+        return "{$this->file}:{$this->line}";
+    }
+}
+
+/**
+ * Everything one module exports to JS.
+ */
+public class Program
+{
+    public array<Func> $functions = array<Func>();
+    public array<TypeDecl> $types = array<TypeDecl>();
+    public array<Func> $starts = array<Func>();
+    public array<ImportDecl> $imports = array<ImportDecl>();
+    public array<string> $problems = array<string>();
+    private map<string, bool> $symbols = map<string, bool>();
+
+    /**
+     * Collect the `#[web::...]` declarations of every module in `$decls`.
+     */
+    public static function read(const json::Value& $decls) : Program
+    {
+        $p = Program();
+        foreach (Json::items($decls, 'modules') as const &$module) {
+            foreach (Json::items($module, 'declarations') as const &$d) {
+                $p->take($d);
+            }
+        }
+        $p->check();
+        return $p;
+    }
+
+    public function take(const json::Value& $d) : void
+    {
+        string $kind = Json::text($d, 'kind');
+        bool $exported = Json::has($d, 'export');
+        if (Json::has($d, 'start')) {
+            if ($kind != 'function') {
+                $this->problem($d, "'#[web::start]' belongs on a function");
+                return;
+            }
+            $this->starts->push(Func::parse($d, .free));
+        }
+        string? $from = Json::tool($d, 'import');
+        if ($from != null) {
+            string $path = $from ?? '';
+            if ($kind != 'interface') {
+                $this->problem($d, "'#[web::import]' belongs on an interface");
+                return;
+            }
+            $this->imports->push(ImportDecl($d, $path));
+            return;
+        }
+        if (!$exported) {
+            return;
+        }
+        if ($kind == 'function') {
+            $this->functions->push(Func::parse($d, .free));
+        } else if ($kind == 'struct') {
+            $this->types->push(TypeDecl(.record, $d));
+        } else if ($kind == 'enum') {
+            $this->types->push(TypeDecl(.choice, $d));
+        } else if ($kind == 'class') {
+            $this->types->push(TypeDecl(.object, $d));
+        } else {
+            $this->problem($d, "'#[web::export]' cannot go on a {$kind}");
+        }
+    }
+
+    public const function find(const string& $qualified) : TypeDecl?
+    {
+        foreach ($this->types as const &$t) {
+            if ($t->qualified == $qualified) {
+                return $t;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether `$t` goes across as a plain wasm parameter: a number, a flag,
+     * or the handle of an exported class.
+     */
+    public const function scalar(const Ty& $t) : bool
+    {
+        if ($t->kind == TyKind::prim) {
+            return $t->name != 'void';
+        }
+        return $this->handle($t);
+    }
+
+    /**
+     * Whether `$t` is an exported class, a handle on the JS side.
+     */
+    public const function handle(const Ty& $t) : bool
+    {
+        if ($t->kind != TyKind::named) {
+            return false;
+        }
+        TypeDecl $d = guard $this->find($t->name) else {
+            return false;
+        };
+        return $d->shape == Shape::object;
+    }
+
+    /**
+     * Whether `$f` hands its result back as a plain wasm value, or none.
+     */
+    public const function returnsDirect(const Func& $f) : bool
+    {
+        return $f->ret->isVoid() || $this->scalar($f->ret);
+    }
+
+    /**
+     * Whether a call of `$f` never touches the wire. The Echo shim and the JS
+     * glue both ask here, so the two sides of one export cannot disagree.
+     */
+    public const function direct(const Func& $f) : bool
+    {
+        foreach ($f->params as const &$p) {
+            if (!$this->scalar($p->type)) {
+                return false;
+            }
+        }
+        return $this->returnsDirect($f);
+    }
+
+    /**
+     * What an imported JS function can take.
+     */
+    public static function importable(const Ty& $t) : bool
+    {
+        return $t->kind == TyKind::prim || $t->kind == TyKind::text || $t->kind == TyKind::value;
+    }
+
+    /**
+     * Whether an imported method hands a JS exception back: it returns
+     * `result<T, js::Error>` or `status<js::Error>`.
+     */
+    public static function fallible(const Ty& $ret) : bool
+    {
+        if ($ret->kind == TyKind::result) {
+            return $ret->args[1]->name == 'js::Error';
+        }
+        return $ret->kind == TyKind::status && $ret->args[0]->name == 'js::Error';
+    }
+
+    /**
+     * What an imported method gives back when nothing threw.
+     */
+    public static function success(const Ty& $ret) : Ty
+    {
+        if ($ret->kind == TyKind::result) {
+            return $ret->args[0];
+        }
+        if ($ret->kind == TyKind::status) {
+            return Ty(prim: 'void');
+        }
+        return $ret;
+    }
+
+    /**
+     * Two exports with one name would overwrite each other.
+     */
+    private function claim(const string& $symbol, const string& $where, const string& $what) : void
+    {
+        if ($this->symbols->has($symbol)) {
+            $this->problems->push("{$where}: {$what} is already exported; give one #[web::js_name: \"...\"]");
+        }
+        $this->symbols[$symbol] = true;
+    }
+
+    /**
+     * A function or type becomes a top level name of the JS module.
+     */
+    private function toplevel(const string& $js, const string& $where) : void
+    {
+        if (!Names::declarable($js)) {
+            $this->problems->push("{$where}: the JS module cannot declare '{$js}'; give it #[web::js_name: \"...\"]");
+        }
+        $this->claim($js, $where, "'{$js}'");
+    }
+
+    private function problem(const json::Value& $d, const string& $message) : void
+    {
+        string $file = Json::text($d, 'file');
+        int64 $line = Json::int($d, 'line');
+        $this->problems->push("{$file}:{$line}: {$message}");
+    }
+
+    private function check() : void
+    {
+        foreach ($this->starts as const &$f) {
+            if ($f->params->count() > 0 || !$f->ret->isVoid()) {
+                $this->problems->push("{$f->where()}: '#[web::start]' needs a function with no parameters returning void");
+            }
+        }
+        if ($this->starts->count() > 1) {
+            $this->problems->push('more than one #[web::start] function');
+        }
+        foreach ($this->functions as const &$f) {
+            $this->signature($f, $f->name);
+            $this->toplevel($f->jsName, $f->where());
+        }
+        foreach ($this->types as const &$t) {
+            $this->toplevel($t->jsName, $t->where());
+        }
+        foreach ($this->imports as const &$imp) {
+            $this->checkImport($imp);
+        }
+        foreach ($this->types as const &$t) {
+            if ($t->shape == Shape::record) {
+                $this->checkRecord($t);
+            } else if ($t->shape == Shape::choice) {
+                $this->checkChoice($t);
+            } else {
+                $this->checkObject($t);
+            }
+        }
+    }
+
+    private function checkImport(const ImportDecl& $imp) : void
+    {
+        foreach ($imp->methods as const &$m) {
+            foreach ($m->params as const &$p) {
+                if (!Program::importable($p->type) || $p->type->isVoid()) {
+                    $this->problems->push("{$m->where()}: parameter '{$p->name}' of {$imp->name}::{$m->name} is not a number, bool, string (by value) or js::Value; an imported JS function takes only those");
+                }
+            }
+            bool $known = $m->ret->kind != TyKind::result && $m->ret->kind != TyKind::status || Program::fallible($m->ret);
+            if (!$known || !Program::importable(Program::success($m->ret))) {
+                $this->problems->push("{$m->where()}: {$imp->name}::{$m->name} returns something an imported JS function cannot: a number, bool, string, js::Value or void, or a result of those with js::Error");
+            }
+        }
+    }
+
+    private function checkRecord(const TypeDecl& $t) : void
+    {
+        if ($t->ctors->count() > 0) {
+            $this->problems->push("{$t->where()}: exported struct '{$t->name}' must keep its memberwise constructor, it is how JS values come back in");
+        }
+        foreach ($t->fields as const &$f) {
+            if (!$f->visible) {
+                $this->problems->push("{$t->where()}: exported struct '{$t->name}' has a non-public field '{$f->name}'");
+            }
+            $this->crossing($f->type, $t->where(), "field '{$f->name}'", true, false);
+        }
+    }
+
+    private function checkChoice(const TypeDecl& $t) : void
+    {
+        foreach ($t->cases as const &$c) {
+            foreach ($c->payload as const &$f) {
+                $this->crossing($f->type, $t->where(), "case '{$c->name}'", true, false);
+            }
+        }
+    }
+
+    private function checkObject(const TypeDecl& $t) : void
+    {
+        usize $plain = 0;
+        $seen = map<string, bool>();
+        $seen['prototype'] = true;
+        $seen['__wrap'] = true;
+        $seen['__h'] = true;
+        $seen['free'] = true;
+        $seen['constructor'] = true;
+        foreach ($t->ctors as const &$c) {
+            string $label = $c->label();
+            if ($label->empty()) {
+                $plain = $plain + 1;
+            } else {
+                if ($seen->has($label)) {
+                    $this->problems->push("{$c->where()}: '{$t->name}' already has a '{$label}' in JS, where a labelled constructor is a static method");
+                }
+                $seen[$label] = true;
+            }
+            $this->signature($c, "{$t->name} constructor");
+        }
+        if ($plain > 1) {
+            $this->problems->push("{$t->where()}: '{$t->name}' has {$plain} unlabelled constructors, JS has room for one; label the others");
+        }
+        foreach ($t->methods as const &$m) {
+            if ($seen->has($m->jsName)) {
+                $this->problems->push("{$m->where()}: '{$t->name}' already has a '{$m->jsName}' in JS; give one #[web::js_name: \"...\"]");
+            }
+            $seen[$m->jsName] = true;
+            $this->signature($m, "{$t->name}::{$m->name}");
+        }
+    }
+
+    private function signature(const Func& $f, const string& $what) : void
+    {
+        foreach ($f->params as const &$p) {
+            $this->crossing($p->type, $f->where(), "parameter '{$p->name}' of {$what}", true, false);
+        }
+        if (!$f->ret->isVoid()) {
+            $this->crossing($f->ret, $f->where(), "the return of {$what}", false, true);
+        }
+    }
+
+    /**
+     * Report a type that cannot cross in the direction asked. `$whole` is
+     * true for a return type itself, the one place a `result` can go: its
+     * failure becomes an exception, which nothing inside a list can be.
+     */
+    private function crossing(const Ty& $t, const string& $where, const string& $what, bool $inward, bool $whole) : void
+    {
+        if ($t->kind == TyKind::prim) {
+            if ($t->name == 'void' || $t->name == 'isize') {
+                $this->problems->push("{$where}: {$what} is '{$t->name}', which cannot cross to JS");
+            }
+            return;
+        }
+        if ($t->kind == TyKind::text || $t->kind == TyKind::value) {
+            return;
+        }
+        if ($t->kind == TyKind::list || $t->kind == TyKind::optional) {
+            $this->crossing($t->args[0], $where, $what, $inward, false);
+            return;
+        }
+        if ($t->kind == TyKind::result || $t->kind == TyKind::status) {
+            if ($inward) {
+                $this->problems->push("{$where}: {$what} is a '{$t->name}', which only goes from Echo to JS");
+                return;
+            }
+            if (!$whole) {
+                $this->problems->push("{$where}: {$what} has a '{$t->name}' inside another type; JS gets a failure as an exception, so only the whole return can be one");
+                return;
+            }
+            foreach ($t->args as const &$a) {
+                $this->crossing($a, $where, $what, $inward, false);
+            }
+            return;
+        }
+        if ($t->kind == TyKind::named) {
+            if ($this->find($t->name) == null) {
+                $this->problems->push("{$where}: {$what} is '{$t->name}', which has no #[web::export]");
+            }
+            return;
+        }
+        $this->problems->push("{$where}: {$what} is a '{$t->name}', which cannot cross to JS");
+    }
+}

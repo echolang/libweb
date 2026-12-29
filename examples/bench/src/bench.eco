@@ -1,0 +1,161 @@
+/**
+ * Row building benchmarks, driven from the page.
+ */
+
+namespace bench;
+
+public struct State
+{
+    public static ui::Signal<array<int32>>? $rows = null;
+    public static ui::Signal<int32>? $tick = null;
+}
+
+/**
+ * `$n` `<li>`s with text and a class, appended to `#direct`, one generated
+ * call at a time.
+ */
+#[web::export]
+public function direct(int32 $n) : void
+{
+    web::Element $list = guard web::query('#direct') else {
+        return;
+    };
+    $list->text('');
+    for (int32 $i = 0; $i < $n; $i++) {
+        $li = web::create('li');
+        $li->text("row {$i}");
+        $li->cls('row');
+        $list->append($li);
+    }
+}
+
+/**
+ * `0` to `$n - 1`.
+ */
+internal function numbers(int32 $n) : array<int32>
+{
+    array<int32> $ids = arr::room<int32>($n as usize);
+    for (int32 $i = 0; $i < $n; $i++) {
+        $ids->push($i);
+    }
+    return $ids;
+}
+
+/**
+ * The same rows through `ui::each`, keyed, each with a text bound to a
+ * shared tick signal.
+ */
+#[web::export]
+public function reactive(int32 $n) : void
+{
+    array<int32> $ids = numbers($n);
+    ui::Signal<array<int32>> $rows = guard State::$rows else {
+        ui::Signal<array<int32>> $made = ui::signal<array<int32>>($ids);
+        ui::Signal<int32> $tick = ui::signal<int32>(0);
+        State::$rows = $made;
+        State::$tick = $tick;
+        ui::mount('#reactive', function() : ui::View {
+            return ui::each<int32>('ul', $made, function(int32 $id) : string {
+                return "{$id}";
+            }, function(ui::Signal<int32> $id) : ui::View {
+                return ui::el('li')->cls('row')->text(function() : string {
+                    return "row {$id->get()} at {$tick->get()}";
+                });
+            });
+        });
+        return;
+    };
+    $rows->set($ids);
+}
+
+/**
+ * Bump the tick: every row's text effect reruns.
+ */
+#[web::export]
+public function tick() : void
+{
+    ui::Signal<int32> $t = guard State::$tick else {
+        return;
+    };
+    $t->update(function(int32 $v) : int32 {
+        return $v + 1;
+    });
+}
+
+/**
+ * Drop every reactive row.
+ */
+#[web::export]
+public function clear() : void
+{
+    ui::Signal<array<int32>> $rows = guard State::$rows else {
+        return;
+    };
+    $rows->set(array<int32>());
+}
+
+/**
+ * The first `$n` rows with the second and the second to last swapped.
+ */
+#[web::export]
+public function swapped(int32 $n) : void
+{
+    ui::Signal<array<int32>> $rows = guard State::$rows else {
+        return;
+    };
+    array<int32> $ids = numbers($n);
+    if ($n > 3) {
+        $ids[1] = $n - 2;
+        $ids[$n as usize - 2] = 1;
+    }
+    $rows->set($ids);
+}
+
+/**
+ * `$n` rows that all have the same key.
+ */
+#[web::export]
+public function repeated(int32 $n) : void
+{
+    ui::Signal<array<int32>> $rows = ui::signal<array<int32>>(numbers($n));
+    ui::Root $root = ui::root(function() : void {
+        ui::each<int32>('ul', $rows, function(int32 $id) : string {
+            return 'same';
+        }, function(ui::Signal<int32> $id) : ui::View {
+            return ui::el('li');
+        });
+    });
+    $root->dispose();
+}
+
+/**
+ * `$n` effects on one signal, run ten times and disposed. No DOM.
+ */
+#[web::export]
+public function effects(int32 $n) : void
+{
+    ui::Signal<int32> $s = ui::signal<int32>(0);
+    ui::Root $root = ui::root(function() : void {
+        for (int32 $i = 0; $i < $n; $i++) {
+            ui::effect(function() : void {
+                $s->get();
+            });
+        }
+    });
+    for (int32 $i = 1; $i < 10; $i++) {
+        $s->set($i);
+    }
+    $root->dispose();
+}
+
+/**
+ * The class of one element, `$n` times.
+ */
+#[web::export]
+public function classes(int32 $n) : void
+{
+    $li = web::create('li');
+    for (int32 $i = 0; $i < $n; $i++) {
+        $li->cls('row');
+    }
+}

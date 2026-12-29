@@ -1,0 +1,15 @@
+/*
+ * The ui layer on a real wasm build and a small DOM: what is on the page, how
+ * little of it moves, and that everything is given back.
+ *
+ *     ecoweb build && node --expose-gc run.mjs
+ */
+
+#[module: "boundary_ui"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "boundary_ui" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

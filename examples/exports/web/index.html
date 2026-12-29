@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>libweb exports</title></head>
+<body>
+<pre id="out">running…</pre>
+<script type="module">
+import init, * as geo from '../dist/geo.js';
+
+const results = [];
+const check = (name, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  results.push({ name, ok, got, want });
+};
+
+await init();
+check('add', geo.add(2, 40), 42);
+check('parse ok', geo.parse('1234'), 1234);
+try { geo.parse('12x4'); check('parse error', 'no throw', 'threw'); }
+catch (e) { check('parse error', [e.name, e.value], ['EchoError', { tag: 'badDigit', at: 2 }]); }
+try { geo.parse(''); } catch (e) { check('parse empty', e.value, { tag: 'empty' }); }
+check('centroid', geo.centroid([{ x: 0, y: 0 }, { x: 4, y: 2 }]), { x: 2, y: 1 });
+check('centroid none', geo.centroid([]), null);
+check('area circle', Math.round(geo.area({ tag: 'circle', radius: 2 }) * 1000), 12566);
+check('area rect', geo.area({ tag: 'rect', size: { x: 3, y: 4 }, label: 'r' }), 12);
+check('area dot', geo.area({ tag: 'dot' }), 0);
+check('greet default', geo.greet('Mario'), 'Hello, Mario!');
+check('greet given', geo.greet('Mario', 'Grüezi'), 'Grüezi, Mario!');
+const o = { a: 1 };
+check('tag identity', geo.tag(o, 'x') === o && o.label === 'x', true);
+const c = new geo.Counter(5);
+c.inc(); c.inc(10);
+check('counter', c.value(), 16);
+check('counter describe', c.describe('n='), 'n=16');
+check('counter twice', geo.Counter.twice(4).value(), 8);
+check('counter zero', geo.Counter.zero().value(), 0);
+check('counter instanceof', c instanceof geo.Counter, true);
+c.free();
+try { c.value(); check('freed', 'no throw', 'threw'); } catch (e) { check('freed', e.message, 'Counter was already freed'); }
+const long = 'x'.repeat(100000);
+check('long string', geo.greet(long, 'hi').length, 100000 + 5);
+check('imports', geo.useHost(), 'GRÜEZI! 42 true dark');
+check('import log', globalThis.hostLog, ['from echo']);
+const text = await new Promise((done) => geo.fetchInfo('./host.js', done));
+check('fetch text', text.startsWith('ok '), true);
+check('fetch 404', await new Promise((done) => geo.fetchInfo('./missing.js', done)), 'HTTP 404 File not found');
+check('fetch network', (await new Promise((done) => geo.fetchInfo('http://127.0.0.1:1/x', done))).startsWith('network: '), true);
+const expected = new Uint8Array(await (await fetch('./host.js')).arrayBuffer());
+check('fetch bytes', await new Promise((done) => geo.fetchBytes('./host.js', (n, first) => done([n, first]))), [expected.length, expected[0]]);
+check('dom exception', geo.badSelector(), 'SyntaxError');
+check('host result', [geo.hostParse('{"a": 1}'), geo.hostParse('{')], ['1', 'SyntaxError']);
+check('still alive', geo.add(1, 2), 3);
+try { geo.boom('kaputt'); check('panic', 'no throw', 'threw'); }
+catch (e) { check('panic', [e.name, e.message.includes('kaputt')], ['EchoPanic', true]); }
+try { geo.add(1, 1); check('dead after panic', 'no throw', 'threw'); }
+catch (e) { check('dead after panic', e.name, 'EchoPanic'); }
+
+document.getElementById('out').textContent = results.map(r => `${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` got ${JSON.stringify(r.got)} want ${JSON.stringify(r.want)}`}`).join('\n');
+window.results = results;
+</script>
+</body>
+</html>

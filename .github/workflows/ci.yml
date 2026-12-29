@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2022]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: echolang/setup-echo@v1
+
+      - name: Build and test
+        run: echoc test
+
+      - name: Generator tests
+        working-directory: gen
+        run: echoc test
+
+      - name: Native build (generator)
+        working-directory: gen
+        run: echoc build --target generate -o ${{ runner.temp }}/generate
+
+      - name: Generator drift check
+        working-directory: gen
+        run: echoc run --target generate -- --check
+
+      - name: CLI tests
+        if: runner.os != 'Windows'
+        working-directory: cli
+        run: |
+          epm install
+          mkdir -p tests/out
+          echoc test
+
+  # the JS half: what the native tests' fake host cannot see
+  boundary:
+    runs-on: ubuntu-24.04
+    env:
+      WASI_SDK: wasi-sdk-35
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: echolang/setup-echo@v1
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: WASI SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/wasi"
+          gh release download "$WASI_SDK" --repo WebAssembly/wasi-sdk --pattern '*x86_64-linux.tar.gz' --output "$RUNNER_TEMP/wasi.tar.gz"
+          tar xzf "$RUNNER_TEMP/wasi.tar.gz" -C "$RUNNER_TEMP/wasi" --strip-components 1
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi" >> "$GITHUB_ENV"
+
+      - name: Build ecoweb
+        working-directory: cli
+        run: |
+          epm install
+          echoc build
+
+      - name: Boundary tests
+        working-directory: tests/boundary
+        run: |
+          ../../cli/ecobuild/ecoweb build
+          node --expose-gc run.mjs
+
+      - name: UI boundary tests
+        working-directory: tests/boundary_ui
+        run: |
+          ../../cli/ecobuild/ecoweb build
+          node --expose-gc run.mjs
+
+      - name: Examples build
+        run: |
+          for e in counter todo reactive cube bench exports; do
+            (cd "examples/$e" && ../../cli/ecobuild/ecoweb build)
+          done
+
+      - name: The generated types hold
+        working-directory: examples/exports
+        run: npx --yes -p typescript@5 tsc --noEmit --strict --target esnext --module esnext --moduleResolution bundler web/main.ts

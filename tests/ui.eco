@@ -1,0 +1,613 @@
+internal class Count
+{
+    public int32 $runs = 0;
+    public int32 $seen = 0;
+}
+
+test effect_reruns_when_its_signal_changes
+{
+    ui::Signal<int32> $n = ui::signal<int32>(1);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        $c->seen = $n->get();
+    });
+    assert($c->runs == 1);
+    assert($c->seen == 1);
+    $n->set(5);
+    assert($c->runs == 2);
+    assert($c->seen == 5);
+}
+
+test only_readers_rerun
+{
+    ui::Signal<int32> $a = ui::signal<int32>(1);
+    ui::Signal<int32> $b = ui::signal<int32>(1);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        $c->seen = $a->get();
+    });
+    $b->set(2);
+    assert($c->runs == 1);
+}
+
+test batch_runs_an_effect_once
+{
+    ui::Signal<int32> $a = ui::signal<int32>(1);
+    ui::Signal<int32> $b = ui::signal<int32>(2);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        $c->seen = $a->get() + $b->get();
+    });
+    ui::batch(function() : void {
+        $a->set(10);
+        $b->set(20);
+    });
+    assert($c->runs == 2);
+    assert($c->seen == 30);
+}
+
+test dependencies_follow_branches
+{
+    ui::Signal<bool> $useA = ui::signal<bool>(true);
+    ui::Signal<int32> $a = ui::signal<int32>(1);
+    ui::Signal<int32> $b = ui::signal<int32>(2);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        if ($useA->get()) {
+            $c->seen = $a->get();
+        } else {
+            $c->seen = $b->get();
+        }
+    });
+    $useA->set(false);
+    assert($c->seen == 2);
+    int32 $before = $c->runs;
+    $a->set(100);
+    assert($c->runs == $before);
+    $b->set(7);
+    assert($c->seen == 7);
+}
+
+test memo_tracks_its_inputs
+{
+    ui::Signal<int32> $n = ui::signal<int32>(3);
+    ui::Memo<int32> $square = ui::memo<int32>(function() : int32 {
+        return $n->get() * $n->get();
+    });
+    assert($square->peek() == 9);
+    $n->set(4);
+    assert($square->peek() == 16);
+}
+
+test disposed_root_stops_its_effects
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    $c = Count();
+    ui::Root $r = ui::root(function() : void {
+        ui::effect(function() : void {
+            $c->runs = $c->runs + 1;
+            $n->get();
+        });
+    });
+    $n->set(1);
+    assert($c->runs == 2);
+    $r->dispose();
+    $n->set(2);
+    assert($c->runs == 2);
+}
+
+test untrack_reads_without_subscribing
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        $c->seen = ui::untrack<int32>(function() : int32 {
+            return $n->get();
+        });
+    });
+    $n->set(5);
+    assert($c->runs == 1);
+}
+
+test mutate_changes_in_place
+{
+    $start = array<int32>();
+    ui::Signal<array<int32>> $list = ui::signal<array<int32>>($start);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->seen = $list->get()->count() as int32;
+    });
+    $list->mutate(function(array<int32>& $xs) : void {
+        $xs->push(1);
+        $xs->push(2);
+    });
+    assert($c->seen == 2);
+}
+
+test rerunning_an_effect_replaces_what_it_created
+{
+    ui::Signal<int32> $outer = ui::signal<int32>(0);
+    ui::Signal<int32> $inner = ui::signal<int32>(0);
+    $c = Count();
+    ui::Root $r = ui::root(function() : void {
+        ui::effect(function() : void {
+            $outer->get();
+            ui::effect(function() : void {
+                $inner->get();
+                $c->runs = $c->runs + 1;
+            });
+        });
+    });
+    $outer->set(1);
+    $outer->set(2);
+    $c->runs = 0;
+    $inner->set(1);
+    assert($c->runs == 1);
+    $r->dispose();
+    $inner->set(2);
+    assert($c->runs == 1);
+    assert($inner->source->subs->count() == 0);
+}
+
+test a_due_outer_effect_runs_before_the_inner_one
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    $c = Count();
+    ui::root(function() : void {
+        ui::effect(function() : void {
+            ui::effect(function() : void {
+                $n->get();
+                $c->runs = $c->runs + 1;
+            });
+            $n->get();
+        });
+    });
+    $c->runs = 0;
+    $n->set(1);
+    assert($c->runs == 1);
+}
+
+test an_outer_effect_behind_a_memo_goes_first_too
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    ui::Memo<int32> $twice = ui::memo<int32>(function() : int32 {
+        return $n->get() * 2;
+    });
+    $c = Count();
+    ui::root(function() : void {
+        ui::effect(function() : void {
+            // the inner one subscribes first, so it is queued first
+            ui::effect(function() : void {
+                $n->get();
+                $c->runs = $c->runs + 1;
+            });
+            $twice->get();
+        });
+    });
+    $c->runs = 0;
+    $n->set(1);
+    assert($c->runs == 1);
+}
+
+test effects_never_see_half_an_update
+{
+    ui::Signal<int32> $a = ui::signal<int32>(1);
+    ui::Memo<int32> $ten = ui::memo<int32>(function() : int32 {
+        return $a->get() * 10;
+    });
+    ui::Memo<int32> $far = ui::memo<int32>(function() : int32 {
+        return $ten->get() + 0;
+    });
+    $runs = Count();
+    $torn = Count();
+    ui::effect(function() : void {
+        $runs->runs = $runs->runs + 1;
+        if ($a->get() * 10 != $far->get()) {
+            $torn->runs = $torn->runs + 1;
+        }
+    });
+    $a->set(2);
+    assert($runs->runs == 2);
+    assert($torn->runs == 0);
+}
+
+test an_equal_memo_stops_the_change
+{
+    ui::Signal<int32> $n = ui::signal<int32>(1);
+    $computed = Count();
+    $read = Count();
+    ui::Memo<bool> $positive = ui::memo<bool>(function() : bool {
+        $computed->runs = $computed->runs + 1;
+        return $n->get() > 0;
+    });
+    assert($computed->runs == 0);
+    ui::effect(function() : void {
+        $positive->get();
+        $read->runs = $read->runs + 1;
+    });
+    assert($computed->runs == 1);
+    $n->set(2);
+    $n->set(3);
+    assert($computed->runs == 3);
+    assert($read->runs == 1);
+    $n->set(-1);
+    assert($read->runs == 2);
+}
+
+test memo_takes_its_own_equality
+{
+    ui::Signal<int32> $n = ui::signal<int32>(1);
+    $c = Count();
+    ui::Memo<array<int32>> $list = ui::memo<array<int32>>(function() : array<int32> {
+        array<int32> $one = [$n->get()];
+        return $one;
+    }, same: function(array<int32> $a, array<int32> $b) : bool {
+        return $a[0] == $b[0];
+    });
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        $c->seen = $list->get()[0];
+    });
+    $n->set(1);
+    assert($c->runs == 1);
+    $n->set(4);
+    assert($c->seen == 4);
+}
+
+test cleanup_runs_before_each_rerun_and_on_dispose
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    $c = Count();
+    ui::Root $r = ui::root(function() : void {
+        ui::effect(function() : void {
+            $n->get();
+            ui::cleanup(function() : void {
+                $c->runs = $c->runs + 1;
+            });
+        });
+    });
+    $n->set(1);
+    $n->set(2);
+    assert($c->runs == 2);
+    $r->dispose();
+    assert($c->runs == 3);
+}
+
+test a_quiet_signal_keeps_one_subscription
+{
+    ui::Signal<int32> $quiet = ui::signal<int32>(0);
+    ui::Signal<int32> $busy = ui::signal<int32>(0);
+    ui::effect(function() : void {
+        $quiet->get();
+        $busy->get();
+        $quiet->get();
+    });
+    for (int32 $i = 0; $i < 100; $i++) {
+        $busy->set($i);
+    }
+    assert($quiet->source->subs->count() == 1);
+}
+
+test many_readers_come_and_go
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    $c = Count();
+    $roots = array<ui::Root>();
+    for (int32 $i = 0; $i < 20; $i++) {
+        $roots->push(ui::root(function() : void {
+            ui::effect(function() : void {
+                $n->get();
+                $c->runs = $c->runs + 1;
+            });
+        }));
+    }
+    for (usize $i = 0; $i < 20; $i = $i + 3) {
+        $roots[$i]->dispose();
+    }
+    assert($n->source->subs->count() == 13);
+    $c->runs = 0;
+    $n->set(1);
+    $n->set(2);
+    assert($c->runs == 26);
+}
+
+test a_runaway_effect_is_stopped_and_recovers
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    ui::Signal<bool> $loop = ui::signal<bool>(true);
+    $c = Count();
+    ui::effect(function() : void {
+        $c->runs = $c->runs + 1;
+        int32 $now = $n->get();
+        if ($loop->peek()) {
+            $n->set($now + 1);
+        }
+    });
+    assert($c->runs < 2000);
+    $loop->set(false);
+    $c->runs = 0;
+    $n->set(5);
+    assert($c->runs == 1);
+}
+
+internal class Holder
+{
+    public ui::Root? $root = null;
+}
+
+test an_effect_can_dispose_its_own_root
+{
+    ui::Signal<int32> $n = ui::signal<int32>(0);
+    $c = Count();
+    $h = Holder();
+    $h->root = ui::root(function() : void {
+        ui::effect(function() : void {
+            $c->runs = $c->runs + 1;
+            if ($n->get() == 1) {
+                ui::Root $mine = guard $h->root;
+                $mine->dispose();
+                // reading after the end must not subscribe again
+                $n->get();
+            }
+        });
+    });
+    $n->set(1);
+    $n->set(2);
+    assert($c->runs == 2);
+    assert($n->source->subs->count() == 0);
+}
+
+internal struct Named
+{
+    public int32 $id;
+    public string $name;
+}
+
+operator (const Named& $a) == (const Named& $b) : bool
+{
+    return $a->id == $b->id && $a->name == $b->name;
+}
+
+test rows_are_built_once_and_follow_their_item
+{
+    array<Named> $first = [Named(1, 'old'), Named(2, 'two')];
+    ui::Signal<array<Named>> $items = ui::signal<array<Named>>($first);
+    $built = Count();
+    $wrote = Count();
+    $none = array<string>();
+    ui::Signal<array<string>> $names = ui::signal<array<string>>($none);
+    ui::Root $r = ui::root(function() : void {
+        ui::each<Named>('ul', $items, function(Named $n) : string {
+            return "{$n->id}";
+        }, function(ui::Signal<Named> $n) : ui::View {
+            $built->runs = $built->runs + 1;
+            return ui::el('li')->text(function() : string {
+                string $name = $n->get()->name;
+                $wrote->runs = $wrote->runs + 1;
+                $names->mutate(function(array<string>& $all) : void {
+                    $all->push($name);
+                });
+                return $name;
+            });
+        });
+    });
+    array<Named> $second = [Named(1, 'new'), Named(2, 'two')];
+    $items->set($second);
+    assert($built->runs == 2);
+    array<string> $seen = $names->peek();
+    assert($seen[2] == 'new');
+
+    for (int32 $i = 10; $i < 30; $i++) {
+        array<Named> $one = [Named($i, 'x')];
+        $items->set($one);
+    }
+    // the one row on the page, not every row there ever was
+    assert($r->children->count() == 1);
+}
+
+/**
+ * How often the rows' effects run in all when one of three items changes and
+ * the order with it.
+ */
+internal function rerun(bool $compare) : int32
+{
+    array<Named> $first = [Named(1, 'one'), Named(2, 'two'), Named(3, 'three')];
+    ui::Signal<array<Named>> $items = ui::signal<array<Named>>($first);
+    $wrote = Count();
+    ui::Root $r = ui::root(function() : void {
+        ui::each<Named>('ul', $items, function(Named $n) : string {
+            return "{$n->id}";
+        }, function(ui::Signal<Named> $n) : ui::View {
+            return ui::el('li')->text(function() : string {
+                $wrote->runs = $wrote->runs + 1;
+                return $n->get()->name;
+            });
+        }, same: function(Named $a, Named $b) : bool {
+            return $compare && $a->name == $b->name;
+        });
+    });
+    assert($wrote->runs == 3);
+    array<Named> $second = [Named(3, 'three'), Named(1, 'one'), Named(2, 'new')];
+    $items->set($second);
+    int32 $after = $wrote->runs - 3;
+    // the item a skipped row holds is still the one to compare with
+    $items->set($second);
+    if ($compare) {
+        assert($wrote->runs == 4);
+    }
+    $r->dispose();
+    return $after;
+}
+
+test rows_of_equal_items_are_left_alone
+{
+    assert(rerun(true) == 1);
+    assert(rerun(false) == 3);
+}
+
+test each_leaves_equal_items_alone_by_default
+{
+    array<Named> $first = [Named(1, 'one'), Named(2, 'two'), Named(3, 'three')];
+    $items = ui::signal<array<Named>>($first);
+    $wrote = Count();
+    ui::root(function() : void {
+        ui::each<Named>('ul', $items, function(Named $n) : string {
+            return "{$n->id}";
+        }, function(ui::Signal<Named> $n) : ui::View {
+            return ui::el('li')->text(function() : string {
+                $wrote->runs = $wrote->runs + 1;
+                return $n->get()->name;
+            });
+        });
+    });
+    $items->mutate(function(array<Named>& $all) : void {
+        $all[1]->name = 'new';
+    });
+    assert($wrote->runs == 4);
+}
+
+test each_follows_a_memo
+{
+    array<int32> $all = [1, 2, 3, 4];
+    $items = ui::signal<array<int32>>($all);
+    $even = ui::memo<array<int32>>(function() : array<int32> {
+        $out = array<int32>();
+        foreach ($items->read() as const &$n) {
+            if ($n % 2 == 0) {
+                $out->push($n);
+            }
+        }
+        return $out;
+    }, same: function(array<int32> $a, array<int32> $b) : bool {
+        return false;
+    });
+    $built = Count();
+    ui::root(function() : void {
+        ui::each<int32>($even, function(int32 $n) : string {
+            return "{$n}";
+        }, function(ui::Signal<int32> $n) : ui::View {
+            $built->runs = $built->runs + 1;
+            return ui::text('row');
+        });
+    });
+    assert($built->runs == 2);
+    $items->mutate(function(array<int32>& $list) : void {
+        $list->push(6);
+    });
+    assert($built->runs == 3);
+}
+
+test items_with_one_key_all_get_a_row
+{
+    array<Named> $twins = [Named(1, 'a'), Named(1, 'b'), Named(2, 'c'), Named(1, 'd')];
+    $items = ui::signal<array<Named>>($twins);
+    $built = Count();
+    $r = ui::root(function() : void {
+        ui::each<Named>('ul', $items, function(Named $n) : string {
+            return "{$n->id}";
+        }, function(ui::Signal<Named> $n) : ui::View {
+            $built->runs = $built->runs + 1;
+            return ui::el('li');
+        });
+    });
+    assert($built->runs == 4);
+    assert($r->children->count() == 4);
+    array<Named> $fewer = [Named(1, 'a'), Named(1, 'b')];
+    $items->set($fewer);
+    assert($built->runs == 4);
+    assert($r->children->count() == 2);
+}
+
+test a_row_may_change_the_list_while_it_is_built
+{
+    array<int32> $one = [1, 2, 3];
+    $items = ui::signal<array<int32>>($one);
+    $built = Count();
+    ui::root(function() : void {
+        ui::each<int32>('ul', $items, function(int32 $n) : string {
+            return "{$n}";
+        }, function(ui::Signal<int32> $n) : ui::View {
+            $built->runs = $built->runs + 1;
+            if ($n->peek() == 1) {
+                $items->set([9]);
+            }
+            return ui::el('li');
+        });
+    });
+    assert($items->read()->count() == 1);
+    assert($built->runs == 2);
+}
+
+test when_builds_one_branch_and_disposes_the_other
+{
+    $n = ui::signal<int32>(1);
+    $built = Count();
+    $gone = Count();
+    $inner = Count();
+    $r = ui::root(function() : void {
+        ui::when(function() : bool { return $n->get() > 0; }, function() : ui::View {
+            $built->runs = $built->runs + 1;
+            ui::cleanup(function() : void { $gone->runs = $gone->runs + 1; });
+            ui::effect(function() : void {
+                $n->get();
+                $inner->runs = $inner->runs + 1;
+            });
+            return ui::el('p');
+        }, else: function() : ui::View {
+            $built->seen = $built->seen + 1;
+            return ui::text('none');
+        });
+    });
+    assert($built->runs == 1 && $built->seen == 0);
+    // still true: the branch stays, its effect follows
+    $n->set(2);
+    assert($built->runs == 1 && $inner->runs == 2);
+    $n->set(0);
+    assert($built->seen == 1 && $gone->runs == 1);
+    $n->set(-1);
+    assert($built->seen == 1 && $inner->runs == 2);
+    $n->set(5);
+    assert($built->runs == 2 && $inner->runs == 3);
+    $r->dispose();
+    assert($gone->runs == 2);
+    assert($n->source->subs->empty());
+}
+
+test reading_lends_the_value
+{
+    array<int32> $three = [1, 2, 3];
+    $s = ui::signal<array<int32>>($three);
+    assert($s->read()->data() == $s->read()->data());
+    $c = Count();
+    ui::effect(function() : void {
+        $c->seen = $s->read()->count() as int32;
+    });
+    $s->set([1]);
+    assert($c->seen == 1);
+}
+
+test only_rows_out_of_order_move
+{
+    array<int32> $append = [0, 1, 2, -1];
+    array<bool> $a = ui::settled($append);
+    assert($a[0] && $a[1] && $a[2] && !$a[3]);
+
+    array<int32> $lastFirst = [3, 0, 1, 2];
+    array<bool> $b = ui::settled($lastFirst);
+    assert(!$b[0] && $b[1] && $b[2] && $b[3]);
+
+    array<int32> $reversed = [2, 1, 0];
+    array<bool> $c = ui::settled($reversed);
+    int32 $kept = 0;
+    foreach ($c as const &$k) {
+        if ($k) {
+            $kept = $kept + 1;
+        }
+    }
+    assert($kept == 1);
+}

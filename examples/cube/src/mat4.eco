@@ -1,0 +1,84 @@
+/**
+ * Column-major 4x4 matrices in an `array<float32>`, the layout
+ * `uniformMatrix4fv` reads without a transpose.
+ */
+
+namespace cube;
+
+use std::math;
+
+public struct Mat4
+{
+    public static function identity() : array<float32>
+    {
+        array<float32> $m = arr::room<float32>(16);
+        for (int32 $i = 0; $i < 16; $i++) {
+            $m->push(0.0f);
+        }
+        $m[0] = 1.0f;
+        $m[5] = 1.0f;
+        $m[10] = 1.0f;
+        $m[15] = 1.0f;
+        return $m;
+    }
+
+    public static function perspective(float64 $fovy, float64 $aspect, float64 $near, float64 $far) : array<float32>
+    {
+        array<float32> $m = Mat4::identity();
+        float64 $f = 1.0 / math::tan($fovy / 2.0);
+        $m[0] = ($f / $aspect) as float32;
+        $m[5] = $f as float32;
+        $m[10] = (($far + $near) / ($near - $far)) as float32;
+        $m[11] = -1.0f;
+        $m[14] = ((2.0 * $far * $near) / ($near - $far)) as float32;
+        $m[15] = 0.0f;
+        return $m;
+    }
+
+    public static function translate(float64 $x, float64 $y, float64 $z) : array<float32>
+    {
+        array<float32> $m = Mat4::identity();
+        $m[12] = $x as float32;
+        $m[13] = $y as float32;
+        $m[14] = $z as float32;
+        return $m;
+    }
+
+    public static function rotateX(float64 $a) : array<float32>
+    {
+        array<float32> $m = Mat4::identity();
+        $m[5] = math::cos($a) as float32;
+        $m[6] = math::sin($a) as float32;
+        $m[9] = -(math::sin($a) as float32);
+        $m[10] = math::cos($a) as float32;
+        return $m;
+    }
+
+    public static function rotateY(float64 $a) : array<float32>
+    {
+        array<float32> $m = Mat4::identity();
+        $m[0] = math::cos($a) as float32;
+        $m[2] = -(math::sin($a) as float32);
+        $m[8] = math::sin($a) as float32;
+        $m[10] = math::cos($a) as float32;
+        return $m;
+    }
+
+    /**
+     * `$a * $b`, so `$b` applies first.
+     */
+    public static function mul(const array<float32>& $a, const array<float32>& $b) : array<float32>
+    {
+        array<float32> $out = Mat4::identity();
+        for (usize $col = 0; $col < 4; $col++) {
+            for (usize $row = 0; $row < 4; $row++) {
+                float32 $sum = 0.0f;
+                for (usize $k = 0; $k < 4; $k++) {
+                    $sum = $sum + $a[$k * 4 + $row] * $b[$col * 4 + $k];
+                }
+                $out[$col * 4 + $row] = $sum;
+            }
+        }
+        return $out;
+    }
+}

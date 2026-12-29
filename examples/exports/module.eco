@@ -1,0 +1,16 @@
+/*
+ * An Echo library a TypeScript page uses through generated bindings.
+ *
+ * `ecoweb build` reads `#[web::export]` declarations through
+ * `echoc -p decls`, writes the shims into `.web/`, builds the wasm and emits
+ * `dist/geo.js` plus `dist/geo.d.ts`.
+ */
+
+#[module: "geo"]
+#[sources: "src/*.eco"]
+#[depends: "../.."]
+#[target: lib { name: "geo" }]
+
+#[if: os == wasi && !WEB_NOGEN]
+#[sources: ".web/*.eco"]
+#[end]

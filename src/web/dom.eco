@@ -1,0 +1,65 @@
+/**
+ * The entry points into the page. Everything else hangs off what these
+ * return: the generated wrappers in `api/` plus the `on`, `query`, `text`
+ * helpers from `gen/extend/`.
+ */
+
+namespace web;
+
+/**
+ * The page's `window`.
+ */
+public function window() : Window
+{
+    return Window(js::Value::global());
+}
+
+/**
+ * The page's `document`.
+ */
+public function document() : Document
+{
+    return Document(js::Value::document());
+}
+
+/**
+ * The first element in the page matching `$selector`, or null. A selector that
+ * does not parse is reported on the console; `document()->querySelector` hands
+ * the error back instead.
+ */
+public function query(const string& $selector) : Element?
+{
+    Element? $found = guard web::document()->querySelector($selector) else ($e) {
+        $e->report();
+        return null;
+    };
+    return $found;
+}
+
+/**
+ * A new, detached element, `web::create('li')`. Dies on something that is not
+ * a tag name; for a tag from outside use `document()->createElement`.
+ */
+public function create(const string& $tag) : HTMLElement
+{
+    Element $made = guard web::document()->createElement($tag) else ($e) {
+        die("web::create: {$e}");
+    };
+    return HTMLElement($made->raw);
+}
+
+/**
+ * A new text node.
+ */
+public function text(const string& $content) : Text
+{
+    return web::document()->createTextNode($content);
+}
+
+/**
+ * `document.body`.
+ */
+public function body() : HTMLElement?
+{
+    return web::document()->body();
+}

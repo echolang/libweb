@@ -1,0 +1,203 @@
+/**
+ * Echo closures that JS can call.
+ *
+ * A closure carries an environment, so it cannot cross as a function pointer.
+ * It goes into a slot here instead, and JS gets a plain function that calls
+ * the one export `__js_call` with that slot. Arguments stay on the JS side
+ * until `Args::at` asks for one, so an argument nobody reads costs nothing.
+ *
+ * Whoever knows that JS is done with the function releases the slot, and with
+ * it everything the closure captured. For the rest a `FinalizationRegistry`
+ * hands the slot back once the JS function is collected. JS may still hold a
+ * function whose slot is long somebody else's, so every use of a slot also
+ * names its generation, and an old one finds nothing.
+ */
+
+namespace js;
+
+/**
+ * The arguments of one JS call into a callback. Only valid during that call:
+ * take out what is needed later.
+ */
+public struct Args
+{
+    private uint32 $count;
+    // which call these belong to, there may be others inside of it
+    private uint32 $frame;
+
+    internal constructor(uint32 $count, uint32 $frame)
+    {
+        $this->count = $count;
+        $this->frame = $frame;
+    }
+
+    public const function count() : uint32
+    {
+        return $this->count;
+    }
+
+    /**
+     * Argument `$index`, or `undefined` past the end. Dies when the call is
+     * over, the arguments are gone by then.
+     */
+    public const function at(uint32 $index) : Value
+    {
+        if ($index >= $this->count) {
+            return .undefined();
+        }
+        uint32 $out = Heap::alloc();
+        $value = Value(adopt: $out);
+        if (hostArg($out, $this->frame, $index) == 0) {
+            die('js::Args: read after its call returned; take the values out with at() while it runs');
+        }
+        return $value;
+    }
+}
+
+/**
+ * Names one registration in the callback table. Plain numbers, so holding one
+ * keeps neither the closure nor the JS function alive.
+ */
+internal struct Ticket
+{
+    internal uint32 $slot;
+    internal uint32 $generation;
+
+    internal const function release() : void
+    {
+        Callbacks::drop($this->slot, $this->generation);
+    }
+}
+
+internal struct Callbacks
+{
+    internal static array<function<Value(Args)>> $slots = array<function<Value(Args)>>();
+    // counts up each time a slot is given back
+    internal static array<uint32> $generations = array<uint32>();
+    // released by the call itself
+    internal static array<bool> $once = array<bool>();
+    internal static array<uint32> $free = array<uint32>();
+    internal static uint32 $live = 0;
+
+    internal static function add(function<Value(Args)> $fn, bool $once) : Ticket
+    {
+        Callbacks::$live = Callbacks::$live + 1;
+        if (Callbacks::$free->count() > 0) {
+            uint32 $slot = Callbacks::$free->pop();
+            Callbacks::$slots[$slot as usize] = $fn;
+            Callbacks::$once[$slot as usize] = $once;
+            return Ticket($slot, Callbacks::$generations[$slot as usize]);
+        }
+        uint32 $slot = Callbacks::$slots->count() as uint32;
+        Callbacks::$slots->push($fn);
+        Callbacks::$generations->push(0);
+        Callbacks::$once->push($once);
+        return Ticket($slot, 0);
+    }
+
+    internal static function holds(uint32 $slot, uint32 $generation) : bool
+    {
+        return $slot as usize < Callbacks::$slots->count() && Callbacks::$generations[$slot as usize] == $generation;
+    }
+
+    /**
+     * Release the closure in `$slot`, and with it whatever it captured.
+     * Nothing when that registration is already gone.
+     */
+    internal static function drop(uint32 $slot, uint32 $generation) : void
+    {
+        if (!Callbacks::holds($slot, $generation)) {
+            return;
+        }
+        // what the closure captured may release callbacks as it dies, so the
+        // table is in order before it does
+        function<Value(Args)> $dying = Callbacks::$slots[$slot as usize];
+        Callbacks::$generations[$slot as usize] = $generation + 1;
+        Callbacks::$slots[$slot as usize] = Callbacks::idle();
+        Callbacks::$live = Callbacks::$live - 1;
+        Callbacks::$free->push($slot);
+    }
+
+    /**
+     * Run the closure in `$slot`. A function JS kept past its release does
+     * nothing and answers `undefined`.
+     */
+    internal static function invoke(uint32 $slot, uint32 $generation, uint32 $frame, uint32 $argc) : void
+    {
+        if (!Callbacks::holds($slot, $generation)) {
+            return;
+        }
+        // a copy, the closure may release itself while it runs
+        function<Value(Args)> $fn = Callbacks::$slots[$slot as usize];
+        if (Callbacks::$once[$slot as usize]) {
+            Callbacks::drop($slot, $generation);
+        }
+        Value $result = $fn(Args($argc, $frame));
+        hostReturn($frame, $result->slot());
+    }
+
+    private static function idle() : function<Value(Args)>
+    {
+        return function(Args $args) : Value {
+            return .undefined();
+        };
+    }
+}
+
+/**
+ * A JS function made from an Echo closure, for code that knows when JS is done
+ * with it. Copies refer to the same one.
+ */
+public struct Callback : Handle
+{
+    public const Value $raw;
+    internal const Ticket $ticket;
+
+    /**
+     * `once:` releases the closure as its first call starts.
+     */
+    public constructor(function<Value(Args)> $fn, bool $once = false)
+    {
+        $this->ticket = Callbacks::add($fn, $once);
+        uint32 $out = Heap::alloc();
+        hostCallback($out, $this->ticket->slot, $this->ticket->generation);
+        $this->raw = Value(adopt: $out);
+    }
+
+    public const function jsHandle() : uint32
+    {
+        return $this->raw->jsHandle();
+    }
+
+    /**
+     * Free the closure and everything it captured, now. JS may still hold the
+     * function; calling it does nothing from here on. Fine from inside the
+     * closure itself, and a second time.
+     */
+    public const function release() : void
+    {
+        $this->ticket->release();
+    }
+}
+
+/**
+ * A JS function that runs `$fn`. Whatever `$fn` returns is what JS gets. The
+ * closure lives until JS collects the function; `js::Callback` can end it
+ * sooner.
+ */
+public function callback(function<Value(Args)> $fn) : Value
+{
+    return Callback($fn)->raw;
+}
+
+/**
+ * A JS function that hands `$fn` its first argument and returns nothing, the
+ * shape of an event listener.
+ */
+internal function handler(function<void(Value)> $fn) : Callback
+{
+    return Callback(function(Args $args) : Value {
+        $fn($args->at(0));
+        return .undefined();
+    });
+}

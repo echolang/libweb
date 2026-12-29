@@ -1,0 +1,112 @@
+/**
+ * Running the compiler, and the file questions ecoweb asks over and over.
+ */
+
+namespace ecoweb;
+
+use std::process;
+
+public struct Run
+{
+    public int32 $code;
+    public string $out;
+    // why the program did not start at all, else empty
+    public string $why;
+
+    public const function ok() : bool
+    {
+        return $this->code == 0 && $this->why->empty();
+    }
+
+    /**
+     * How step `$step` went wrong.
+     */
+    public const function failure(const string& $step) : Failure
+    {
+        if (!$this->why->empty()) {
+            return .input("could not run {$step}: {$this->why}");
+        }
+        return .tool($step, $this->code);
+    }
+}
+
+public struct Sys
+{
+    /**
+     * Run `$program` with no shell. stdout is captured, stderr passes through,
+     * so echoc's diagnostics reach the terminal as echoc printed them.
+     */
+    public static function run(const string& $program, const array<string>& $args) : Run
+    {
+        $c = process::command($program, $args);
+        $c->stderr(.inherit);
+        process::output $o = guard $c->output() else ($e) {
+            if ($e->missing()) {
+                return Run(-1, '', "'{$program}' not found; put echoc on PATH, or pass --echoc or $ECHOC");
+            }
+            return Run(-1, '', $e->message());
+        };
+        return Run($o->status->code() ?? -1, $o->stdout, '');
+    }
+
+    /**
+     * Nanoseconds since the epoch the file was last written, -1 when missing.
+     */
+    public static function mtime(const string& $path) : int64
+    {
+        std::fs::fileinfo $i = guard std::fs::info(std::fs::path($path)) else {
+            return -1;
+        };
+        return $i->modified->unix_nanos();
+    }
+
+    public static function isFile(const string& $path) : bool
+    {
+        std::fs::fileinfo $i = guard std::fs::info(std::fs::path($path)) else {
+            return false;
+        };
+        return $i->kind == std::fs::filekind::file;
+    }
+
+    public static function isDir(const string& $path) : bool
+    {
+        std::fs::fileinfo $i = guard std::fs::info(std::fs::path($path)) else {
+            return false;
+        };
+        return $i->kind == std::fs::filekind::directory;
+    }
+
+    /**
+     * Create `$path` and every missing parent. False when it is not there
+     * afterwards.
+     */
+    public static function mkdirs(const string& $path) : bool
+    {
+        // `clean` drops a trailing slash, which mkdir takes for one more directory
+        std::fs::mkdir(std::fs::path($path)->clean(), recursive: true);
+        return Sys::isDir($path);
+    }
+
+    /**
+     * Write `$text` unless the file already holds exactly that, so an
+     * unchanged shim does not invalidate echoc's cache.
+     */
+    public static function put(const string& $path, const string& $text) : status<Failure>
+    {
+        if (Sys::isFile($path) && std::fs::readfile($path)->or('') == $text) {
+            return .ok;
+        }
+        guard std::fs::writefile($path, $text) else ($e) {
+            return .error(.input("could not write {$path}: {$e->message()}"));
+        };
+        return .ok;
+    }
+
+    public static function read(const string& $path) : result<string, Failure>
+    {
+        string $text = guard std::fs::readfile($path) else ($e) {
+            return .error(.input("could not read {$path}: {$e->message()}"));
+        };
+        return .ok($text);
+    }
+}

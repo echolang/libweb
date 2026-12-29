@@ -1,0 +1,133 @@
+test copies_share_one_slot
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLive();
+    $a = js::Value('hello');
+    js::Value $b = $a;
+    assert($a->slot() == $b->slot());
+    assert(js::jsLive() == $before + 1);
+}
+
+test last_copy_drops_the_slot
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLive();
+    uint32 $slot = 0;
+    {
+        $a = js::Value('bye');
+        $slot = $a->slot();
+        js::Value $b = $a;
+    }
+    assert(js::jsLive() == $before);
+    assert(js::FakeHost::$dropped->count() == 1);
+    assert(js::FakeHost::$dropped[0] == $slot);
+}
+
+test freed_slots_are_reused
+{
+    js::FakeHost::reset();
+    uint32 $first = js::Value('x')->slot();
+    $again = js::Value('y');
+    assert($again->slot() == $first);
+}
+
+test fixed_slots_are_never_counted
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLive();
+    $u = js::Value::undefined();
+    $t = js::Value(true);
+    js::Value $copy = $t;
+    assert($u->slot() == 0);
+    assert($t->slot() == 2);
+    assert(js::jsLive() == $before);
+    assert(js::FakeHost::$dropped->count() == 0);
+}
+
+test strings_round_trip
+{
+    js::FakeHost::reset();
+    $v = js::Value('grüezi');
+    assert($v->kind() == js::Kind::text);
+    string $back = guard $v->asStr() else { die('not a string'); };
+    assert($back == 'grüezi');
+    assert("{$v}" == 'grüezi');
+}
+
+test numbers_convert_implicitly
+{
+    js::FakeHost::reset();
+    $o = js::Value::global();
+    $o->set('answer', 42);
+    assert(js::FakeHost::$log[0] == 'set #4.answer = 42');
+}
+
+internal interface Greeter
+{
+    function greet(string $who) : string;
+}
+
+internal class LoudGreeter : Greeter
+{
+    public function greet(string $who) : string
+    {
+        return "HEY {$who}";
+    }
+}
+
+test imported_hands_out_what_was_provided
+{
+    Greeter? $none = web::imported<Greeter>();
+    assert($none == null);
+    web::provide<Greeter>(LoudGreeter());
+    Greeter $g = guard web::imported<Greeter>() else {
+        die('not provided');
+    };
+    assert($g->greet('you') == 'HEY you');
+}
+
+test set_hands_back_what_js_threw
+{
+    js::FakeHost::reset();
+    $o = js::Value::global();
+    assert(!$o->set('a', 1)->failed());
+    js::FakeHost::$failure = 'frozen';
+    status<js::Error> $refused = $o->set('a', 2);
+    assert($refused->failed());
+    assert($refused->failure()->message() == 'frozen');
+    // taken once, the next call starts clean
+    assert(!$o->set('a', 3)->failed());
+}
+
+test an_error_reads_as_what_was_thrown
+{
+    js::FakeHost::reset();
+    $e = js::Error(js::Value('just text'));
+    assert($e->message() == 'just text');
+}
+
+internal class Escaped
+{
+    public js::Value? $view = null;
+}
+
+test a_view_is_empty_once_its_closure_returned
+{
+    js::FakeHost::reset();
+    uint32 $before = js::jsLive();
+    {
+        $kept = Escaped();
+        array<float32> $data = [1.0f, 2.0f];
+        js::view($data, function(js::Value $v) : void {
+            $kept->view = $v;
+        });
+        js::Value $still = guard $kept->view;
+        // dropped on the JS side although `$kept` still counts it
+        assert(js::FakeHost::$dropped->count() == 1);
+        assert(js::FakeHost::$dropped[0] == $still->slot());
+        assert(js::FakeHost::$log[0] == 'view 6 x2');
+        js::copy($data);
+        assert(js::FakeHost::$log[1] == 'copy 6 x2');
+    }
+    assert(js::jsLive() == $before);
+}

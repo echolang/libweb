@@ -1,0 +1,291 @@
+/**
+ * The pipeline `ecoweb build` runs in a module directory.
+ *
+ * manifest, decls, shim, wasm, glue. Every echoc call is a child process, so
+ * its diagnostics land on the terminal exactly as echoc printed them. The
+ * decls pass defines `WEB_NOGEN`, which the module's manifest uses to leave
+ * `.web/` out, so a stale shim from a previous build can never stop the next
+ * one from being generated.
+ */
+
+namespace ecoweb;
+
+use std::env;
+use std::io;
+
+public enum Failure
+{
+    case tool(string $step, int32 $code);
+    case input(string $message);
+    case problems(int32 $count);
+
+    public const function message() : string
+    {
+        return match ($this) {
+            Failure::tool($step, $code) => "{$step} failed (exit {$code})",
+            Failure::input($message) => $message,
+            Failure::problems($count) => "{$count} declaration(s) cannot cross to JS",
+        };
+    }
+}
+
+public class Builder
+{
+    /**
+     * The boundary the generated code is written for: the runtime functions
+     * and `js::Wire` calls it makes. The libweb it is built against says its
+     * own in `runtime.js`, and both change together.
+     */
+    public const int32 ABI = 1;
+
+    public string $echoc = 'echoc';
+    public string $out = '';
+    public bool $debug = false;
+
+    // filled by `manifest`
+    public string $name = '';
+    public string $libweb = '';
+    // every local dependency, for `dev` to watch
+    public array<string> $places = array<string>();
+
+    /**
+     * Read `module.eco`: the lib target's name, where libweb lives, and the
+     * `#[ecoweb::out: "..."]` tool attribute.
+     */
+    public function manifest() : status<Failure>
+    {
+        if (!Sys::isFile('module.eco')) {
+            return .error(.input('no module.eco here; run ecoweb in a module directory, or `ecoweb new <name>`'));
+        }
+        string $text = guard std::fs::readfile('module.eco') else {
+            return .error(.input('module.eco could not be read'));
+        };
+        if (!$text->contains('.web/')) {
+            return .error(.input(Builder::wiring()));
+        }
+
+        array<string> $argv = ['build', '-p', 'manifest', '-m', 'module.eco'];
+        json::Value $m = try $this->ask('echoc -p manifest', $argv);
+
+        foreach (Json::items($m, 'targets') as const &$t) {
+            if (Json::text($t, 'kind') == 'lib' && $this->name->empty()) {
+                $this->name = Json::text($t, 'name');
+            }
+        }
+        if ($this->name->empty()) {
+            return .error(.input('module.eco declares no #[target: lib { name: "..." }]; a browser module is a wasm reactor'));
+        }
+
+        if ($this->out->empty()) {
+            json::Value $value = Json::attribute($m, 'ecoweb', 'out') ?? json::nil();
+            $this->out = Json::text($value, 'text');
+        }
+        if ($this->out->empty()) {
+            $this->out = 'dist';
+        }
+
+        $this->places->clear();
+        foreach (Json::items($m, 'depends') as const &$d) {
+            $this->places->push($d->asStr() ?? '');
+        }
+        return $this->locate();
+    }
+
+    /**
+     * Write `.web/bindings.eco`, then answer the program for the JS side.
+     */
+    public function bindgen() : result<Program, Failure>
+    {
+        array<string> $argv = [
+            'build', '-p', 'decls',
+            '--target-os', 'wasi', '--define', 'WEB_NOGEN',
+            '--build-dir', 'ecobuild/web-decls'
+        ];
+        json::Value $decls = try $this->ask('echoc -p decls', $argv);
+        $program = Program::read($decls);
+        if ($program->problems->count() > 0) {
+            foreach ($program->problems as const &$p) {
+                io::eprintln("error: {$p}");
+            }
+            return .error(.problems($program->problems->count() as int32));
+        }
+        Sys::mkdirs('.web');
+        try Sys::put('.web/bindings.eco', EchoShim($program)->render());
+        $this->say("bindgen  {$program->functions->count()} function(s), {$program->types->count()} type(s)");
+        return .ok($program);
+    }
+
+    /**
+     * The whole pipeline, from the manifest to the out directory.
+     */
+    public function build() : status<Failure>
+    {
+        try $this->manifest();
+        return $this->compile();
+    }
+
+    /**
+     * Build the wasm, then fill the out directory. After `manifest`.
+     */
+    public function compile() : status<Failure>
+    {
+        Program $program = try $this->bindgen();
+
+        array<string> $argv = ['build', '--target-os', 'wasi'];
+        if ($this->debug) {
+            $argv->push('--debug');
+        } else {
+            // inlines libweb into the app, but bypasses the build cache, so
+            // not while developing
+            $argv->push('--optimize');
+            $argv->push('whole');
+        }
+        Run $run = Sys::run($this->echoc, $argv);
+        if (!$run->ok()) {
+            return .error($run->failure('echoc build'));
+        }
+
+        if (!Sys::mkdirs($this->out)) {
+            return .error(.input("could not create {$this->out}/"));
+        }
+        string $binary = try Sys::read("ecobuild/{$this->name}.wasm");
+        // only the web glue this wasm imports
+        array<string> $used = Wasm::imports($binary, 'web');
+        $runtime = "{$this->libweb}/runtime";
+        string $allGlue = try Sys::read("{$runtime}/web-glue.js");
+        string $glue = Wasm::shake($allGlue, $used);
+        string $js = try Sys::read("{$runtime}/runtime.js");
+        string $types = try Sys::read("{$runtime}/runtime.d.ts");
+        if (!$this->debug) {
+            $binary = Wasm::strip($binary);
+        }
+
+        $base = "{$this->out}/{$this->name}";
+        try Sys::put("{$base}.wasm", $binary);
+        try Sys::put("{$this->out}/runtime.js", $js);
+        try Sys::put("{$this->out}/runtime.d.ts", $types);
+        try Sys::put("{$this->out}/web.js", $glue);
+        try Sys::put("{$base}.js", JsGlue($program)->render($this->name, $this->out));
+        try Sys::put("{$base}.d.ts", TsTypes($program)->render());
+        usize $kb = ($binary->size() + 1023) / 1024;
+        $this->say("built    {$base}.js, .d.ts, .wasm ({$kb} KB, {$used->count()} web imports)");
+        return .ok;
+    }
+
+    /**
+     * Run echoc for the JSON it prints. `$step` names the call in errors.
+     */
+    private function ask(const string& $step, const array<string>& $argv) : result<json::Value, Failure>
+    {
+        Run $run = Sys::run($this->echoc, $argv);
+        if (!$run->ok()) {
+            return .error($run->failure($step));
+        }
+        json::Value $v = guard json::parse($run->out) else ($e) {
+            return .error(.input("{$step} printed something that is not JSON: {$e}"));
+        };
+        return .ok($v);
+    }
+
+    /**
+     * Find libweb: a `#[depends:]` path, or a package epm put in `vendor/`,
+     * where it is `vendor/<owner>/<name>`.
+     */
+    private function locate() : status<Failure>
+    {
+        array<string> $places = $this->places;
+        foreach (Builder::dirs('vendor') as const &$owner) {
+            $places->push($owner);
+            foreach (Builder::dirs($owner) as const &$package) {
+                $places->push($package);
+            }
+        }
+        foreach ($places as const &$p) {
+            if (Sys::isFile("{$p}/runtime/runtime.js")) {
+                $this->libweb = $p;
+                string $runtime = try Sys::read("{$p}/runtime/runtime.js");
+                return Builder::matches($runtime, $p);
+            }
+        }
+        return .error(.input('libweb is not a dependency of this module; add #[depends: ".../libweb"] or epm add it'));
+    }
+
+    /**
+     * Whether `$runtime`, the text of the `runtime.js` in `$libweb`, is one the
+     * generated code can talk to.
+     */
+    public static function matches(const string& $runtime, const string& $libweb) : status<Failure>
+    {
+        int32 $abi = guard Builder::abi($runtime) else {
+            return .error(.input("the libweb in {$libweb} does not say which boundary it has, so it is older than this ecoweb; update libweb"));
+        };
+        if ($abi == Builder::ABI) {
+            return .ok;
+        }
+        int32 $mine = Builder::ABI;
+        $older = 'libweb';
+        if ($abi > Builder::ABI) {
+            $older = 'ecoweb';
+        }
+        return .error(.input("the libweb in {$libweb} has boundary version {$abi}, this ecoweb writes code for version {$mine}; update {$older}"));
+    }
+
+    /**
+     * The number in `export const ABI = 1;`, null without such a line.
+     */
+    public static function abi(const string& $runtime) : int32?
+    {
+        $mark = 'export const ABI = ';
+        foreach (str::split($runtime, "\n")->owned() as const &$line) {
+            if ($line->starts($mark)) {
+                string $rest = $line->sub($mark->size(), $line->size() - $mark->size());
+                int64 $n = guard str::int(str::trim($rest->sub(0, $rest->find(';')))) else {
+                    return null;
+                };
+                return $n as int32;
+            }
+        }
+        return null;
+    }
+
+    private static function dirs(const string& $path) : array<string>
+    {
+        $out = array<string>();
+        std::fs::dir $all = guard std::fs::opendir($path) else {
+            return $out;
+        };
+        foreach ($all as const &$entry) {
+            string $at = $entry->path()->string();
+            // asked of the path, so a linked package counts too
+            if (Sys::isDir($at)) {
+                $out->push($at);
+            }
+        }
+        return $out;
+    }
+
+    private function say(const string& $line) : void
+    {
+        io::println("ecoweb: {$line}");
+    }
+
+    /**
+     * What a module needs in its manifest so the shim is compiled.
+     */
+    public static function wiring() : string
+    {
+        string $lines = Builder::sources('    ');
+        return "module.eco does not compile the generated shim. Add:\n\n{$lines}";
+    }
+
+    /**
+     * The manifest lines that compile the shim, each after `$indent`.
+     */
+    public static function sources(const string& $indent) : string
+    {
+        $out = "{$indent}#[if: os == wasi && !WEB_NOGEN]\n";
+        $out->append("{$indent}#[sources: \".web/*.eco\"]\n");
+        $out->append("{$indent}#[end]\n");
+        return $out;
+    }
+}
